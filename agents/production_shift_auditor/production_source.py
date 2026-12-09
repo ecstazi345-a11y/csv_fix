@@ -29,6 +29,10 @@ from agents.production_shift_auditor.managed_run_contracts import (
     CODE_PSAA_SCOPE_MISMATCH,
     PsaaManagedLauncherError,
 )
+from agents.production_shift_auditor.production_context import (
+    ProductionContextEnvelope,
+    map_production_context,
+)
 from agents.production_shift_auditor.read_adapter import (
     DEFAULT_PRODUCTIVE_HOURS_PER_PERSON,
     ShiftGrainError,
@@ -89,6 +93,7 @@ class ProductionSourceSnapshot:
     selection_limit: int = TRUSTED_READ_ROW_LIMIT
     selection_completeness: str = SELECTION_COMPLETE_WITHIN_LIMIT
     read_meta_safe: Mapping[str, Any] = field(default_factory=dict)
+    production_context: Optional[ProductionContextEnvelope] = None
 
     def to_safe_dict(self) -> dict[str, Any]:
         return {
@@ -114,6 +119,15 @@ class ProductionSourceSnapshot:
             "content_hash_is_not_source_version": True,
             "durable_history_persisted": False,
             "composite_grain_is_not_permanent_shift_identity": True,
+            "production_context_schema_version": (
+                None
+                if self.production_context is None
+                else self.production_context.schema_version
+            ),
+            "production_context_is_not_source_version": True,
+            "production_context_record_count": (
+                0 if self.production_context is None else len(self.production_context.records)
+            ),
         }
 
 
@@ -342,6 +356,13 @@ class TrustedProductionAuditInputResolver:
             source_version_ref=source_version,
         )
         input_hash = content_hash(enriched.to_dict())
+        production_context = map_production_context(
+            plain_rows,
+            project_code=context.project_code,
+            crew_id=crew_id,
+            work_date=work_date,
+            shift_type=shift_type,
+        )
         self._last_snapshot = ProductionSourceSnapshot(
             snapshot_id=snapshot_id,
             retrieved_at_utc=retrieved_at,
@@ -363,6 +384,7 @@ class TrustedProductionAuditInputResolver:
             selection_limit=TRUSTED_READ_ROW_LIMIT,
             selection_completeness=selection_completeness,
             read_meta_safe=MappingProxyType(dict(safe_meta)),
+            production_context=production_context,
         )
         return enriched
 

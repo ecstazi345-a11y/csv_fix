@@ -9655,3 +9655,18 @@ The following work cycle fixes only `REALITY_LOADED` → `PACKAGE_BUILT`. After 
 **NO `.runtime/*.sqlite` IN GIT.**
 **NO `web/db.sqlite3` IN GIT.**
 **NO NEW CONSTRUCTOR RUN. NO REPLAY.**
+
+============================================================
+CHECKPOINT — 2026-12-09 — PSAA v0.2 DOCUMENTATION POINTER
+============================================================
+
+Этот checkpoint только указывает журнал PSAA. Записи Constructor выше не переписываются. Снимок Constructor в начале файла остаётся его собственной позицией. Открытый дефект `REALITY_LOADED` → `PACKAGE_BUILT` этим указателем не закрывается и не переносится в PSAA.
+
+PSAA continuation: [PSAA_DEVELOPMENT_PROGRESS.md](PSAA_DEVELOPMENT_PROGRESS.md)<br>
+Требования: [PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md](PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md)<br>
+Кодовый baseline PSAA на момент указателя: `aa0fd07922e721134ecefb07434932474905bdf2`<br>
+Последний подтверждённый набор PSAA: **486 PASS**<br>
+Independent external research: **NOT PROVEN**<br>
+Production readiness: **NOT PROVEN**
+
+Следующая работа PSAA — компактная диагностика S11, затем I2-B. Новый платный запуск без нового явного разрешения владельца не выполнять. Файл полномочия вне Git не удалять.

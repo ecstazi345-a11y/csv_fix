@@ -299,3 +299,14 @@ security/*.md
 Не восстанавливай архитектуру по предположению.<br>
 Не принимай текущую таблицу Page10B за утверждённый UX-закон.<br>
 Не коммить и не пушь, пока пользователь явно не попросил.
+
+---
+
+## 2026-12-09 — PSAA continuation
+
+Раздел Constructor выше остаётся записью Constructor и этим указателем не заменяется.
+
+Продолжение PSAA читать в [PSAA_DEVELOPMENT_PROGRESS.md](PSAA_DEVELOPMENT_PROGRESS.md).<br>
+Кодовый baseline: `aa0fd07922e721134ecefb07434932474905bdf2`.<br>
+Требования: [PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md](PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md).<br>
+Новый платный research run без нового явного разрешения владельца не запускать. Отсутствие локального файла полномочия на другом компьютере разрешением не является.

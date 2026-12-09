@@ -36,6 +36,7 @@
 | [PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md](PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md) | Checkpoint завершения I1 (PSAA Managed Runtime Integration). |
 | [PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md](PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md) | Checkpoint I2-A: trusted production source на `4471aa38`. Live proof на этом компьютере не повторялся. |
 | [PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md](PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md) | Требования PSAA Professional Standard v0.2. Не заменяют паспорт v0.1 и не являются доказательством реализации. |
+| [PSAA_DEVELOPMENT_PROGRESS.md](PSAA_DEVELOPMENT_PROGRESS.md) | Журнал продолжения PSAA v0.2. Не заменяет журнал Constructor и не доказывает производственную готовность. |
 | [RECOVERY_CONTEXT.md](RECOVERY_CONTEXT.md) | Как восстановить контекст после паузы. |
 
 ---
@@ -120,6 +121,7 @@ Page52 **не отменяется**. Она остаётся каноном **�
 | [PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md](PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md) | Зафиксированное завершение I1 (managed runtime + Run Control + assess_shift). |
 | [PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md](PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md) | Зафиксированный код I2-A (`4471aa38`). Исторические live-результаты БХК не передоказывались. |
 | [PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md](PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md) | Единый источник требований v0.2 для Python, временного LLM-аудитора, HTML и будущего Django. |
+| [PSAA_DEVELOPMENT_PROGRESS.md](PSAA_DEVELOPMENT_PROGRESS.md) | Долговечный журнал реализации PSAA v0.2 и точка продолжения на другом компьютере. |
 | [ORCHESTRATION_AND_HANDOFF.md](ORCHESTRATION_AND_HANDOFF.md) | Оркестратор, shared state, structured handoff, pause/resume, Control Room, KPI routine removal. |
 | [LABOR_NORM_RESOLUTION.md](LABOR_NORM_RESOLUTION.md) | LaborNormResolver: иерархия источников, provenance, benchmark vs P50 vs planning norm, continuous learning. |
 | [DECISION_LOG.md](DECISION_LOG.md) | Принятые и отклонённые решения (ADR-like). |
@@ -157,5 +159,6 @@ Page52 **не отменяется**. Она остаётся каноном **�
 - PSAA I1 managed runtime: [PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md](PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md)
 - PSAA I2-A trusted source: [PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md](PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md)
 - PSAA Professional Standard v0.2: [PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md](PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md)
+- PSAA v0.2 continuation: [PSAA_DEVELOPMENT_PROGRESS.md](PSAA_DEVELOPMENT_PROGRESS.md)
 
 Этот README не является журналом программы.

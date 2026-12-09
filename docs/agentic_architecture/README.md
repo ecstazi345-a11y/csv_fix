@@ -34,6 +34,8 @@
 | [PSAA_13_PRODUCTION_INTELLIGENCE_CHECKPOINT.md](PSAA_13_PRODUCTION_INTELLIGENCE_CHECKPOINT.md) | Checkpoint завершения PSAA-13 (S12 production intelligence). |
 | [PSAA_PROFESSIONAL_CORE_COMPLETION_V0_1.md](PSAA_PROFESSIONAL_CORE_COMPLETION_V0_1.md) | Freeze профессионального ядра PSAA v0.1 (12/12 engines; production readiness NOT_PROVEN). |
 | [PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md](PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md) | Checkpoint завершения I1 (PSAA Managed Runtime Integration). |
+| [PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md](PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md) | Checkpoint I2-A: trusted production source на `4471aa38`. Live proof на этом компьютере не повторялся. |
+| [PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md](PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md) | Требования PSAA Professional Standard v0.2. Не заменяют паспорт v0.1 и не являются доказательством реализации. |
 | [RECOVERY_CONTEXT.md](RECOVERY_CONTEXT.md) | Как восстановить контекст после паузы. |
 
 ---
@@ -115,7 +117,9 @@ Page52 **не отменяется**. Она остаётся каноном **�
 | [PSAA_12_SHIFT_ACCEPTANCE_CHECKPOINT.md](PSAA_12_SHIFT_ACCEPTANCE_CHECKPOINT.md) | Зафиксированное завершение PSAA-12 (S09 shift acceptance recommendation). |
 | [PSAA_13_PRODUCTION_INTELLIGENCE_CHECKPOINT.md](PSAA_13_PRODUCTION_INTELLIGENCE_CHECKPOINT.md) | Зафиксированное завершение PSAA-13 (S12 production intelligence). |
 | [PSAA_PROFESSIONAL_CORE_COMPLETION_V0_1.md](PSAA_PROFESSIONAL_CORE_COMPLETION_V0_1.md) | Freeze PSAA Professional Core v0.1; матрица 12 навыков; technical debt. |
-| [PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md](PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md) | Зафиксированное завершение I1 (managed runtime + Run Control + assess_shift; I2 NEXT). |
+| [PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md](PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md) | Зафиксированное завершение I1 (managed runtime + Run Control + assess_shift). |
+| [PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md](PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md) | Зафиксированный код I2-A (`4471aa38`). Исторические live-результаты БХК не передоказывались. |
+| [PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md](PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md) | Единый источник требований v0.2 для Python, временного LLM-аудитора, HTML и будущего Django. |
 | [ORCHESTRATION_AND_HANDOFF.md](ORCHESTRATION_AND_HANDOFF.md) | Оркестратор, shared state, structured handoff, pause/resume, Control Room, KPI routine removal. |
 | [LABOR_NORM_RESOLUTION.md](LABOR_NORM_RESOLUTION.md) | LaborNormResolver: иерархия источников, provenance, benchmark vs P50 vs planning norm, continuous learning. |
 | [DECISION_LOG.md](DECISION_LOG.md) | Принятые и отклонённые решения (ADR-like). |
@@ -151,5 +155,7 @@ Page52 **не отменяется**. Она остаётся каноном **�
 - PSAA-13 completion: [PSAA_13_PRODUCTION_INTELLIGENCE_CHECKPOINT.md](PSAA_13_PRODUCTION_INTELLIGENCE_CHECKPOINT.md)
 - PSAA Professional Core v0.1 freeze: [PSAA_PROFESSIONAL_CORE_COMPLETION_V0_1.md](PSAA_PROFESSIONAL_CORE_COMPLETION_V0_1.md)
 - PSAA I1 managed runtime: [PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md](PSAA_I1_MANAGED_RUNTIME_CHECKPOINT.md)
+- PSAA I2-A trusted source: [PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md](PSAA_I2A_TRUSTED_PRODUCTION_SOURCE_CHECKPOINT.md)
+- PSAA Professional Standard v0.2: [PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md](PSAA_PROFESSIONAL_STANDARD_V0_2_RU.md)
 
 Этот README не является журналом программы.

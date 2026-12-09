@@ -9,6 +9,7 @@ The calculation core in s11_labor_research stays the deterministic authority.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Optional, Protocol
 
@@ -265,10 +266,14 @@ def document_from_content(content: RetrievedContent) -> SourceDocument:
         raise LaborResearchError("EXTRACTION_NOT_VERIFIED")
     if not content.proposed_unit or content.proposed_unit not in content.fragment:
         raise LaborResearchError("EXTRACTION_NOT_VERIFIED")
-    if "man-hour" not in content.fragment and "человеко-час" not in content.fragment:
+    folded = content.fragment.casefold()
+    if not any(marker in folded for marker in ("man-hour", "человеко-час", "чел.-ч", "чел-ч", "чел.ч")):
         raise LaborResearchError("EXTRACTION_NOT_VERIFIED")
+    numeric = content.proposed_token
+    if re.fullmatch(r"\d+,\d{1,2}", numeric):
+        numeric = numeric.replace(",", ".")
     try:
-        value = float(content.proposed_token)
+        value = float(numeric)
     except ValueError as exc:
         raise LaborResearchError("EXTRACTION_NOT_VERIFIED") from exc
     return _document(content, value, ORIGIN_STRUCTURED, AUTHORITY_EXTERNAL, embedded)
@@ -282,10 +287,12 @@ class AuthorizedResearchAdapter:
         permission: Optional[ResearchPermission] = None,
         transport: Optional[ResearchTransport] = None,
         limits: Optional[ResearchLimits] = None,
+        issued_grant: Optional[object] = None,
     ) -> None:
         self.permission = permission or default_research_permission()
         self.transport = transport or RegistryDeniedTransport()
         self.limits = limits or ResearchLimits()
+        self.issued_grant = issued_grant
         self.requests_sent = 0
         self.network_attempted = False
         self.last_audit = ResearchAuditOutcome(
@@ -304,6 +311,13 @@ class AuthorizedResearchAdapter:
             raise LaborResearchError("RESEARCH_BUDGET_EXHAUSTED")
         projection = build_research_projection(request)
         assert_projection_safe(projection)
+        if self.issued_grant is not None:
+            from security.psaa_research_grant import ResearchGrantError, verify_issued_grant
+
+            try:
+                verify_issued_grant(self.issued_grant, consume=True)
+            except ResearchGrantError as exc:
+                raise LaborResearchError(exc.code) from exc
         self.requests_sent += 1
         self.network_attempted = True
         try:
@@ -334,6 +348,14 @@ class AuthorizedResearchAdapter:
         )
 
     def _require_grant(self) -> None:
+        if self.issued_grant is not None:
+            from security.psaa_research_grant import ResearchGrantError, verify_issued_grant
+
+            try:
+                verify_issued_grant(self.issued_grant, consume=False)
+            except ResearchGrantError as exc:
+                raise LaborResearchError(exc.code) from exc
+            return
         permission = self.permission
         if not permission.granted:
             self._audit("RESEARCH_NOT_AUTHORIZED", 0)

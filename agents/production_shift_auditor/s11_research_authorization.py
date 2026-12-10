@@ -153,8 +153,9 @@ class LiveResearchProof:
 
 
 class ResearchTransportError(Exception):
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, diagnostic: Optional[object] = None) -> None:
         self.code = code
+        self.diagnostic = diagnostic
         super().__init__(code)
 
 

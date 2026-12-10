@@ -8,6 +8,7 @@ public document and the unit linkage is explicit.
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 import socket
 import time
@@ -44,9 +45,12 @@ from security.psaa_research_grant import (
     MAX_COST_USD,
     MAX_INPUT_BYTES,
     MAX_OUTPUT_TOKENS,
+    INPUT_USD_PER_MILLION,
     MAX_SEARCH_CALLS,
     MODEL_ID,
+    OUTPUT_USD_PER_MILLION,
     PROVIDER_ID,
+    SEARCH_CALL_USD,
     TIMEOUT_SECONDS,
     TOOL_TYPE,
     IssuedResearchGrant,
@@ -80,6 +84,85 @@ LIVE_TEST_PARAMETERS = (
 )
 
 
+REFUSAL_CATEGORIES = frozenset(
+    {
+        "authentication_failure",
+        "authorization_failure",
+        "rate_limit",
+        "quota_or_billing_restriction",
+        "invalid_request",
+        "unsupported_model_or_tool",
+        "network_connection_failure",
+        "timeout",
+        "provider_internal_failure",
+        "unknown_error",
+    }
+)
+_RETRY_WITH_NEW_GRANT = {
+    "authentication_failure": False,
+    "authorization_failure": False,
+    "rate_limit": True,
+    "quota_or_billing_restriction": False,
+    "invalid_request": False,
+    "unsupported_model_or_tool": False,
+    "network_connection_failure": True,
+    "timeout": True,
+    "provider_internal_failure": True,
+    "unknown_error": None,
+}
+_ERROR_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_DENIED_ERROR_CODES = frozenset({"bearer", "secret", "password", "authorization"})
+_QUOTA_CODES = frozenset(
+    {"insufficient_quota", "billing_hard_limit_reached", "billing_not_active", "insufficient_funds"}
+)
+_RATE_CODES = frozenset({"rate_limit_exceeded", "rate_limit"})
+_MODEL_CODES = frozenset({"model_not_found", "unsupported_model", "unsupported_tool"})
+_SECRET_MARKERS = ("sk-", "bearer", "authorization:", "api_key=", "openai_api_key")
+
+
+@dataclass(frozen=True)
+class ProviderFailureDiagnostic:
+    """Safe provider failure record. It stores no message, header, or body."""
+
+    provider_error_class: str
+    http_status: Optional[int]
+    provider_error_code: Optional[str]
+    stage: str
+    refusal_category: str
+    retry_with_new_grant: Optional[bool]
+
+    def __post_init__(self) -> None:
+        if self.refusal_category not in REFUSAL_CATEGORIES:
+            raise ResearchGrantError("RESEARCH_DIAGNOSTIC_UNSAFE")
+        if self.retry_with_new_grant is not _RETRY_WITH_NEW_GRANT[self.refusal_category]:
+            raise ResearchGrantError("RESEARCH_DIAGNOSTIC_UNSAFE")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.provider_error_class):
+            raise ResearchGrantError("RESEARCH_DIAGNOSTIC_UNSAFE")
+        blob = json.dumps(self.public_record(), ensure_ascii=False).casefold()
+        if any(marker in blob for marker in _SECRET_MARKERS):
+            raise ResearchGrantError("RESEARCH_DIAGNOSTIC_UNSAFE")
+
+    def public_record(self) -> dict[str, object]:
+        return {
+            "provider_error_class": self.provider_error_class,
+            "http_status": self.http_status,
+            "provider_error_code": self.provider_error_code,
+            "stage": self.stage,
+            "refusal_category": self.refusal_category,
+            "retry_with_new_grant": self.retry_with_new_grant,
+        }
+
+
+@dataclass(frozen=True)
+class ProviderUsage:
+    search_calls: Optional[int]
+    input_tokens: Optional[int]
+    output_tokens: Optional[int]
+    urls: tuple[str, ...]
+    metrics: Optional[tuple[tuple[str, float], ...]]
+    confirmed_cost_usd: Optional[float]
+
+
 @dataclass(frozen=True)
 class OwnerResearchRun:
     schema_version: str
@@ -90,7 +173,7 @@ class OwnerResearchRun:
     tool_type: str
     network_attempted: bool
     requests_sent: int
-    search_calls: int
+    search_calls: Optional[int]
     usage_input_tokens: Optional[int]
     usage_output_tokens: Optional[int]
     cost_usd_invoice: Optional[float]
@@ -105,6 +188,22 @@ class OwnerResearchRun:
     s09_managerial_acceptance: str
     status: str
     limitations: tuple[str, ...]
+    network_attempts: int = 0
+    responses_received: int = 0
+    successful_responses: int = 0
+    elapsed_seconds: Optional[float] = None
+    call_count: int = 0
+    usage_metrics: Optional[tuple[tuple[str, float], ...]] = None
+    estimated_cost_usd: Optional[float] = None
+    confirmed_cost_usd: Optional[float] = None
+    applicability_evaluated: bool = False
+    engineering_calculation_performed: bool = False
+    provider_error_class: Optional[str] = None
+    provider_http_status: Optional[int] = None
+    provider_error_code: Optional[str] = None
+    provider_error_stage: Optional[str] = None
+    provider_refusal_category: Optional[str] = None
+    retry_with_new_grant: Optional[bool] = None
 
 
 def labeled_test_request():
@@ -146,11 +245,18 @@ class OpenAIWebSearchTransport:
         self.grant = grant
         self.client = client
         self.calls = 0
+        self.network_attempts = 0
+        self.requests_sent = 0
+        self.responses_received = 0
+        self.successful_responses = 0
+        self.elapsed_seconds: Optional[float] = None
+        self.diagnostic: Optional[ProviderFailureDiagnostic] = None
         self.last_response: Optional[object] = None
+        self.last_usage: Optional[ProviderUsage] = None
         self.primary_content_retrieved = False
         self.extracted_value: Optional[float] = None
         self.extracted_unit: Optional[str] = None
-        self.applicability = "NOT_APPLICABLE"
+        self.applicability = "NOT_EVALUATED"
 
     def fetch(self, projection: ResearchProjection, *, timeout_seconds: float):
         from security.psaa_research_grant import verify_issued_grant
@@ -168,17 +274,27 @@ class OpenAIWebSearchTransport:
             raise ResearchGrantError(decision.reason_code)
         deadline = time.monotonic() + min(float(timeout_seconds), float(TIMEOUT_SECONDS))
         self.calls += 1
+        self.network_attempts += 1
+        self.requests_sent += 1
+        started = time.monotonic()
         client = self.client or _openai_client(timeout=min(120.0, max(1.0, deadline - time.monotonic())))
         try:
-            response = client.responses.create(**build_openai_request(projection))
-        except Exception as exc:
-            raise ResearchTransportError(_safe_provider_code(exc)) from exc
-        self.last_response = response
-        content, fetched, extracted, unit, applicability = _content_from_response(
-            response,
-            projection,
-            deadline=deadline,
-        )
+            try:
+                response = client.responses.create(**build_openai_request(projection))
+            except Exception as exc:
+                self.diagnostic = classify_provider_failure(exc, stage="provider_request")
+                raise ResearchTransportError(_safe_provider_code(exc), self.diagnostic) from exc
+            self.responses_received += 1
+            self.successful_responses += 1
+            self.last_response = response
+            self.last_usage = _usage(response)
+            content, fetched, extracted, unit, applicability = _content_from_response(
+                response,
+                projection,
+                deadline=deadline,
+            )
+        finally:
+            self.elapsed_seconds = time.monotonic() - started
         self.primary_content_retrieved = fetched
         self.extracted_value = extracted
         self.extracted_unit = unit
@@ -233,57 +349,22 @@ def run_owner_authorized_research() -> OwnerResearchRun:
     try:
         result = research_and_estimate(request, adapter, method=METHOD_UNIT)
     except (ResearchGrantError, ResearchTransportError) as exc:
-        return _run(
+        return assemble_owner_research_run(
             authorization_id=grant.authorization_id,
-            status=exc.code,
+            issuer=grant.issuer,
             ceiling=decision.ceiling_usd,
             s09_status=s09_status,
-            network_attempted=adapter.network_attempted,
-            requests_sent=adapter.requests_sent,
-            issuer=grant.issuer,
+            transport=transport,
+            status=exc.code,
             limitations=(exc.code,),
         )
-    search_calls, input_tokens, output_tokens, urls = _usage(transport.last_response)
-    calculated_hours = result.estimate.estimated_hours if result.estimate.calculated else None
-    applicability = transport.applicability
-    if result.estimate.calculated:
-        status = "LIVE_RUN_COMPLETED"
-    elif applicability in {"SOURCE_NOT_APPLICABLE", "PARAMETER_NOT_CONFIRMED_IN_SOURCE"}:
-        status = applicability
-    else:
-        status = result.limitations[0] if result.limitations else "SOURCE_NOT_APPLICABLE"
-    k08_status = "NOT_CALCULATED"
-    if calculated_hours is not None:
-        handoff = k08_from_research(
-            claimed_labor_hours=8.0,
-            estimated_hours=calculated_hours,
-            operation_id="CABLE_DRY_TERMINATION",
-            source_id=result.estimate.source_ids[0],
-            direct_rate_per_man_hour=3000.0,
-            burdened_rate_per_man_hour=5400.0,
-        )
-        k08_status = handoff.recommendation.decisions[0].category
-        if handoff.recommendation.human_acceptance_decision != "NOT_IN_SCOPE":
-            k08_status = "BOUNDARY_BROKEN"
-    return _run(
+    return assemble_owner_research_run(
         authorization_id=grant.authorization_id,
-        status=status,
+        issuer=grant.issuer,
         ceiling=decision.ceiling_usd,
         s09_status=s09_status,
-        network_attempted=adapter.network_attempted,
-        requests_sent=adapter.requests_sent,
-        search_calls=search_calls,
-        usage_input_tokens=input_tokens,
-        usage_output_tokens=output_tokens,
-        sources=tuple(urls),
-        content_retrieved=transport.primary_content_retrieved,
-        extracted_value=transport.extracted_value,
-        extracted_unit=transport.extracted_unit,
-        applicability=applicability,
-        estimate_hours=calculated_hours,
-        k08_status=k08_status,
-        issuer=grant.issuer,
-        limitations=result.limitations,
+        transport=transport,
+        result=result,
     )
 
 
@@ -343,10 +424,12 @@ def labor_match_in_fragment(fragment: str) -> Optional[tuple[str, str]]:
 
 
 def applicability_of_fragment(fragment: str) -> str:
+    if not fragment or not fragment.strip():
+        return "NOT_EVALUATED"
     matches = _accepted_labor_matches(fragment)
     unique = {item[1] for item in matches}
     if len(unique) != 1:
-        return "NOT_APPLICABLE"
+        return "INSUFFICIENT_DATA"
     return _source_applicability(fragment, matches[0][3], matches[0][4])
 
 
@@ -427,8 +510,10 @@ def _core_status(folded: str) -> str:
 def _content_from_response(response: object, projection: ResearchProjection, *, deadline: float):
     from agents.production_shift_auditor.s11_research_authorization import RetrievedContent
 
-    search_calls, _, _, urls = _usage(response)
-    if search_calls > MAX_SEARCH_CALLS:
+    observed = _usage(response)
+    search_calls = observed.search_calls
+    urls = observed.urls
+    if search_calls is not None and search_calls > MAX_SEARCH_CALLS:
         raise ResearchTransportError("RESEARCH_BUDGET_EXHAUSTED")
     fragment = ""
     source_url = urls[0] if urls else ""
@@ -444,7 +529,12 @@ def _content_from_response(response: object, projection: ResearchProjection, *, 
     matches = _accepted_labor_matches(fragment) if fragment else []
     unique = {item[1] for item in matches}
     found = matches[0] if len(unique) == 1 else None
-    applicability = "NOT_APPLICABLE"
+    if not fragment:
+        applicability = "NOT_EVALUATED"
+    elif found is None:
+        applicability = "INSUFFICIENT_DATA"
+    else:
+        applicability = _source_applicability(fragment, found[3], found[4])
     stored = (getattr(response, "output_text", "") or "")[:500]
     if found is not None:
         applicability = _source_applicability(fragment, found[3], found[4])
@@ -484,25 +574,37 @@ def _read_limited(response: httpx.Response, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-def _usage(response: Optional[object]) -> tuple[int, Optional[int], Optional[int], tuple[str, ...]]:
+def _usage(response: Optional[object]) -> ProviderUsage:
     if response is None:
-        return 0, None, None, ()
-    search_calls = 0
-    urls: list[str] = []
-    for item in getattr(response, "output", []) or []:
-        if getattr(item, "type", "") == "web_search_call":
-            search_calls += 1
-        if getattr(item, "type", "") != "message":
-            continue
-        for content in getattr(item, "content", []) or []:
-            for annotation in getattr(content, "annotations", []) or []:
-                url = str(getattr(annotation, "url", "") or "")
-                if url and url not in urls:
-                    urls.append(url)
+        return ProviderUsage(None, None, None, (), None, None)
+    if not hasattr(response, "output") or getattr(response, "output") is None:
+        search_calls: Optional[int] = None
+        urls: tuple[str, ...] = ()
+    else:
+        search_calls = 0
+        found: list[str] = []
+        for item in response.output:
+            if getattr(item, "type", "") == "web_search_call":
+                search_calls += 1
+            if getattr(item, "type", "") != "message":
+                continue
+            for content in getattr(item, "content", []) or []:
+                for annotation in getattr(content, "annotations", []) or []:
+                    url = str(getattr(annotation, "url", "") or "")
+                    if url and url not in found:
+                        found.append(url)
+        urls = tuple(found)
     usage = getattr(response, "usage", None)
-    input_tokens = getattr(usage, "input_tokens", None) if usage is not None else None
-    output_tokens = getattr(usage, "output_tokens", None) if usage is not None else None
-    return search_calls, input_tokens, output_tokens, tuple(urls)
+    if usage is None:
+        return ProviderUsage(search_calls, None, None, urls, None, _confirmed_cost(response, None))
+    return ProviderUsage(
+        search_calls,
+        _optional_count(getattr(usage, "input_tokens", None)),
+        _optional_count(getattr(usage, "output_tokens", None)),
+        urls,
+        _extra_metrics(usage),
+        _confirmed_cost(response, usage),
+    )
 
 
 def _assert_public_https(url: str) -> None:
@@ -572,6 +674,156 @@ def _safe_provider_code(exc: BaseException) -> str:
     return "SOURCE_CONTENT_NOT_RETRIEVED"
 
 
+def classify_provider_failure(exc: BaseException, *, stage: str) -> ProviderFailureDiagnostic:
+    """Classify a provider exception from its type, status, and short code."""
+
+    status = _http_status(exc)
+    code = _safe_error_code(exc)
+    class_name = type(exc).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", class_name):
+        class_name = "UnrecognizedError"
+    if stage not in {"provider_request", "source_retrieval", "grant_check"}:
+        stage = "provider_request"
+    category = _refusal_category(class_name, status, code)
+    return ProviderFailureDiagnostic(
+        provider_error_class=class_name,
+        http_status=status,
+        provider_error_code=code,
+        stage=stage,
+        refusal_category=category,
+        retry_with_new_grant=_RETRY_WITH_NEW_GRANT[category],
+    )
+
+
+def estimated_provider_cost_usd(
+    search_calls: Optional[int],
+    input_tokens: Optional[int],
+    output_tokens: Optional[int],
+) -> Optional[float]:
+    """Calculate a published-rate cost from returned usage. This is not an invoice."""
+
+    if search_calls is None or input_tokens is None or output_tokens is None:
+        return None
+    if search_calls < 0 or input_tokens < 0 or output_tokens < 0:
+        return None
+    return (
+        search_calls * SEARCH_CALL_USD
+        + input_tokens * INPUT_USD_PER_MILLION / 1_000_000
+        + output_tokens * OUTPUT_USD_PER_MILLION / 1_000_000
+    )
+
+
+def assemble_owner_research_run(
+    *,
+    authorization_id: str,
+    issuer: str,
+    ceiling: float,
+    s09_status: str,
+    transport: Optional[OpenAIWebSearchTransport] = None,
+    result: Optional[object] = None,
+    status: Optional[str] = None,
+    limitations: tuple[str, ...] = (),
+) -> OwnerResearchRun:
+    """Build the run record from observed transport state. Missing facts stay missing."""
+
+    if result is not None and not limitations:
+        limitations = tuple(getattr(result, "limitations", ()) or ())
+    content_retrieved = bool(transport.primary_content_retrieved) if transport is not None else False
+    applicability = "NOT_EVALUATED"
+    if transport is not None and content_retrieved:
+        applicability = transport.applicability or "NOT_EVALUATED"
+    if applicability == "NOT_APPLICABLE":
+        applicability = "NOT_EVALUATED"
+    estimate = getattr(result, "estimate", None)
+    hours: Optional[float] = None
+    performed = False
+    if (
+        estimate is not None
+        and getattr(estimate, "calculated", False)
+        and applicability == "APPLICABLE"
+        and content_retrieved
+    ):
+        candidate = getattr(estimate, "estimated_hours", None)
+        if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+            hours = float(candidate)
+            performed = True
+    k08_status = "NOT_CALCULATED"
+    if performed and hours is not None:
+        source_ids = tuple(getattr(estimate, "source_ids", ()) or ())
+        source_id = source_ids[0] if source_ids else ""
+        if not source_id:
+            hours = None
+            performed = False
+        else:
+            handoff = k08_from_research(
+                claimed_labor_hours=8.0,
+                estimated_hours=hours,
+                operation_id="CABLE_DRY_TERMINATION",
+                source_id=source_id,
+                direct_rate_per_man_hour=3000.0,
+                burdened_rate_per_man_hour=5400.0,
+            )
+            k08_status = handoff.recommendation.decisions[0].category
+            if handoff.recommendation.human_acceptance_decision != "NOT_IN_SCOPE":
+                k08_status = "BOUNDARY_BROKEN"
+    usage = transport.last_usage if transport is not None else None
+    if usage is None and transport is not None and transport.last_response is not None:
+        usage = _usage(transport.last_response)
+    search_calls = None if usage is None else usage.search_calls
+    input_tokens = None if usage is None else usage.input_tokens
+    output_tokens = None if usage is None else usage.output_tokens
+    confirmed = None if usage is None else usage.confirmed_cost_usd
+    diagnostic = None if transport is None else transport.diagnostic
+    if status is None:
+        if performed:
+            resolved = "LIVE_RUN_COMPLETED"
+        elif applicability in {"SOURCE_NOT_APPLICABLE", "PARAMETER_NOT_CONFIRMED_IN_SOURCE"}:
+            resolved = applicability
+        elif limitations:
+            resolved = limitations[0]
+        else:
+            resolved = "NOT_EVALUATED"
+    else:
+        resolved = status
+    network_attempts = 0 if transport is None else transport.network_attempts
+    return _run(
+        authorization_id=authorization_id,
+        issuer=issuer,
+        status=resolved,
+        ceiling=ceiling,
+        s09_status=s09_status,
+        limitations=limitations,
+        network_attempted=network_attempts > 0,
+        network_attempts=network_attempts,
+        requests_sent=0 if transport is None else transport.requests_sent,
+        responses_received=0 if transport is None else transport.responses_received,
+        successful_responses=0 if transport is None else transport.successful_responses,
+        search_calls=search_calls,
+        elapsed_seconds=None if transport is None else transport.elapsed_seconds,
+        call_count=0 if transport is None else transport.calls,
+        usage_input_tokens=input_tokens,
+        usage_output_tokens=output_tokens,
+        usage_metrics=None if usage is None else usage.metrics,
+        estimated_cost_usd=estimated_provider_cost_usd(search_calls, input_tokens, output_tokens),
+        confirmed_cost_usd=confirmed,
+        sources=() if usage is None else usage.urls,
+        content_retrieved=content_retrieved,
+        extracted_value=None if transport is None else transport.extracted_value,
+        extracted_unit=None if transport is None else transport.extracted_unit,
+        applicability=applicability,
+        applicability_evaluated=applicability != "NOT_EVALUATED",
+        engineering_calculation_performed=performed,
+        estimate_hours=hours,
+        k08_status=k08_status,
+        provider_error_class=None if diagnostic is None else diagnostic.provider_error_class,
+        provider_http_status=None if diagnostic is None else diagnostic.http_status,
+        provider_error_code=None if diagnostic is None else diagnostic.provider_error_code,
+        provider_error_stage=None if diagnostic is None else diagnostic.stage,
+        provider_refusal_category=None if diagnostic is None else diagnostic.refusal_category,
+        retry_with_new_grant=None if diagnostic is None else diagnostic.retry_with_new_grant,
+    )
+
+
 def _run(
     *,
     authorization_id: str,
@@ -580,18 +832,34 @@ def _run(
     s09_status: str,
     limitations: tuple[str, ...],
     network_attempted: bool = False,
+    network_attempts: int = 0,
     requests_sent: int = 0,
-    search_calls: int = 0,
+    responses_received: int = 0,
+    successful_responses: int = 0,
+    search_calls: Optional[int] = None,
+    elapsed_seconds: Optional[float] = None,
+    call_count: int = 0,
     usage_input_tokens: Optional[int] = None,
     usage_output_tokens: Optional[int] = None,
+    usage_metrics: Optional[tuple[tuple[str, float], ...]] = None,
+    estimated_cost_usd: Optional[float] = None,
+    confirmed_cost_usd: Optional[float] = None,
     sources: tuple[str, ...] = (),
     content_retrieved: bool = False,
     extracted_value: Optional[float] = None,
     extracted_unit: Optional[str] = None,
-    applicability: str = "NOT_APPLICABLE",
+    applicability: str = "NOT_EVALUATED",
+    applicability_evaluated: bool = False,
+    engineering_calculation_performed: bool = False,
     estimate_hours: Optional[float] = None,
     k08_status: str = "NOT_CALCULATED",
     issuer: str = "",
+    provider_error_class: Optional[str] = None,
+    provider_http_status: Optional[int] = None,
+    provider_error_code: Optional[str] = None,
+    provider_error_stage: Optional[str] = None,
+    provider_refusal_category: Optional[str] = None,
+    retry_with_new_grant: Optional[bool] = None,
 ) -> OwnerResearchRun:
     return OwnerResearchRun(
         schema_version="psaa.s11_owner_research_run.v0.2",
@@ -605,7 +873,7 @@ def _run(
         search_calls=search_calls,
         usage_input_tokens=usage_input_tokens,
         usage_output_tokens=usage_output_tokens,
-        cost_usd_invoice=None,
+        cost_usd_invoice=confirmed_cost_usd,
         cost_ceiling_usd=ceiling,
         sources_discovered=sources,
         content_retrieved=content_retrieved,
@@ -617,4 +885,119 @@ def _run(
         s09_managerial_acceptance=s09_status,
         status=status,
         limitations=limitations,
+        network_attempts=network_attempts,
+        responses_received=responses_received,
+        successful_responses=successful_responses,
+        elapsed_seconds=elapsed_seconds,
+        call_count=call_count,
+        usage_metrics=usage_metrics,
+        estimated_cost_usd=estimated_cost_usd,
+        confirmed_cost_usd=confirmed_cost_usd,
+        applicability_evaluated=applicability_evaluated,
+        engineering_calculation_performed=engineering_calculation_performed,
+        provider_error_class=provider_error_class,
+        provider_http_status=provider_http_status,
+        provider_error_code=provider_error_code,
+        provider_error_stage=provider_error_stage,
+        provider_refusal_category=provider_refusal_category,
+        retry_with_new_grant=retry_with_new_grant,
     )
+
+
+def _http_status(exc: BaseException) -> Optional[int]:
+    for name in ("status_code", "status"):
+        value = getattr(exc, name, None)
+        if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599:
+            return value
+    response = getattr(exc, "response", None)
+    if response is None:
+        return None
+    value = getattr(response, "status_code", None)
+    if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599:
+        return value
+    return None
+
+
+def _safe_error_code(exc: BaseException) -> Optional[str]:
+    candidates: list[str] = []
+    value = getattr(exc, "code", None)
+    if isinstance(value, str):
+        candidates.append(value)
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict):
+            for key in ("code", "type"):
+                item = error.get(key)
+                if isinstance(item, str):
+                    candidates.append(item)
+    for candidate in candidates:
+        token = candidate.strip()
+        if "sk-" in token.casefold() or not _ERROR_CODE.fullmatch(token):
+            continue
+        if token in _DENIED_ERROR_CODES:
+            continue
+        return token
+    return None
+
+
+def _refusal_category(class_name: str, status: Optional[int], code: Optional[str]) -> str:
+    folded = class_name.casefold()
+    if "timeout" in folded or status == 408 or code == "timeout":
+        return "timeout"
+    if status == 402 or code in _QUOTA_CODES:
+        return "quota_or_billing_restriction"
+    if code in _RATE_CODES:
+        return "rate_limit"
+    if status == 429:
+        return "unknown_error"
+    if status == 401 or code == "invalid_api_key" or "authentication" in folded:
+        return "authentication_failure"
+    if status == 403 or "permission" in folded or "forbidden" in folded:
+        return "authorization_failure"
+    if code in _MODEL_CODES:
+        return "unsupported_model_or_tool"
+    if status == 400 or code in {"invalid_request_error", "invalid_request"}:
+        return "invalid_request"
+    if status in {500, 502, 503, 504} or "internalserver" in folded:
+        return "provider_internal_failure"
+    if "connection" in folded or "connecterror" in folded:
+        return "network_connection_failure"
+    return "unknown_error"
+
+
+def _optional_count(value: object) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _optional_number(value: object) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return None
+    return float(value)
+
+
+def _extra_metrics(usage: object) -> tuple[tuple[str, float], ...]:
+    rows: list[tuple[str, float]] = []
+    for name in ("total_tokens", "cached_tokens", "reasoning_tokens"):
+        number = _optional_number(getattr(usage, name, None))
+        if number is not None:
+            rows.append((name, number))
+    details = getattr(usage, "input_tokens_details", None)
+    if details is not None and not any(name == "cached_tokens" for name, _value in rows):
+        cached = _optional_number(getattr(details, "cached_tokens", None))
+        if cached is not None:
+            rows.append(("cached_tokens", cached))
+    return tuple(rows)
+
+
+def _confirmed_cost(response: object, usage: Optional[object]) -> Optional[float]:
+    for host in (usage, response):
+        if host is None:
+            continue
+        for name in ("cost_usd", "cost"):
+            number = _optional_number(getattr(host, name, None))
+            if number is not None:
+                return number
+    return None

@@ -86,6 +86,8 @@ class ScriptedConnection:
         self.inserts = 0
         self.statements: list[str] = []
         self.fail_on = None
+        self.principal = ("psaa_professional_history_login", False, False)
+        self.conceal_existing_hash = False
 
     def transaction(self):
         return nullcontext()
@@ -95,6 +97,8 @@ class ScriptedConnection:
         self.statements.append(compact)
         if self.fail_on == "transport":
             raise OperationalError("transport down")
+        if compact.startswith("SELECT r.rolname"):
+            return _Result(self.principal, [])
         if compact.startswith("SELECT set_config"):
             return _Result(None, [])
         if compact.startswith("INSERT"):
@@ -122,7 +126,8 @@ class ScriptedConnection:
             return _Result((row["project_code"],), [])
         if compact.startswith("SELECT record_content_hash FROM"):
             row = self.rows.get(params[0])
-            if row is None:
+            if row is None or self.conceal_existing_hash:
+                self.conceal_existing_hash = False
                 return _Result(None, [])
             return _Result((row["record_content_hash"],), [])
         if compact.startswith("SELECT record_content_hash, payload_json"):
@@ -169,6 +174,18 @@ class PostgresAdapterTests(unittest.TestCase):
         self.assertIn("enable row level security", sql)
         self.assertIn("force row level security", sql)
         self.assertIn("current_setting('psaa.project_code', true)", sql)
+        self.assertIn("psaa_professional_history_project_allowed(project_code)", sql)
+        self.assertIn("session_user::text", sql)
+        self.assertIn("security definer", sql)
+        self.assertIn("coalesce(payload_json ?& array[", sql)
+        self.assertIn("not a cryptographic verification", sql)
+        self.assertIn("nologin nosuperuser nobypassrls noinherit", sql)
+        self.assertIn("psaa_professional_history_login", sql)
+        self.assertIn("before truncate", sql)
+        self.assertIn("revoke update, delete, truncate", sql)
+        self.assertIn("from service_role", sql)
+        self.assertNotIn("to service_role", sql)
+        self.assertNotIn("to postgres", sql)
         self.assertIn("revoke all on table public.psaa_professional_audit_history from public", sql)
         self.assertIn("revoke update, delete", sql)
         self.assertIn("from anon", sql)
@@ -176,7 +193,7 @@ class PostgresAdapterTests(unittest.TestCase):
         self.assertNotIn("for update", sql)
         self.assertNotIn("for delete", sql)
         self.assertIn("'UNSTATED'", sql)
-        self.assertIn("DROP SCHEMA", sql)
+        self.assertIn("DROP DATABASE", sql)
         self.assertIn("Do not DELETE or UPDATE", sql)
 
     def test_adapter_statement_has_no_update_or_delete(self) -> None:
@@ -184,6 +201,7 @@ class PostgresAdapterTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("ON CONFLICT (artifact_id) DO NOTHING", source)
+        self.assertIn("set_config('role', %s, true)", source)
         self.assertNotIn("UPDATE ", source)
         self.assertNotIn("DELETE ", source)
         self.assertNotIn("supabase", source.casefold())
@@ -196,6 +214,7 @@ class PostgresAdapterTests(unittest.TestCase):
     def test_put_replays_conflicts_and_keeps_the_previous_version(self) -> None:
         store, connection = self._store()
         created = store.put_if_absent(self.record)
+        self.assertTrue(any("set_config('role'" in statement for statement in connection.statements))
         replay = store.put_if_absent(self.record)
         self.assertEqual(created.status, STATUS_CREATED)
         self.assertEqual(replay.status, STATUS_IDEMPOTENT_REPLAY)
@@ -365,6 +384,32 @@ class PostgresAdapterTests(unittest.TestCase):
         self.assertTrue(failed.professional_evaluation_completed)
         self.assertIsNone(failed.professional_artifact_id)
         self.assertFalse(failed.local_durable_history)
+
+    def test_superuser_connection_is_refused_before_insert(self) -> None:
+        connection = ScriptedConnection()
+        connection.principal = ("postgres", True, True)
+        store, _connection = self._store(connection)
+        with self.assertRaises(ShiftAuditHistoryError) as raised:
+            store.put_if_absent(self.record)
+        self.assertEqual(raised.exception.code, CODE_HISTORY_BLOCKER)
+        self.assertEqual(connection.inserts, 0)
+        self.assertFalse(any(statement.startswith("INSERT") for statement in connection.statements))
+
+    def test_insert_race_reads_the_existing_row(self) -> None:
+        store, connection = self._store()
+        store.put_if_absent(self.record)
+        connection.conceal_existing_hash = True
+        replay = store.put_if_absent(self.record)
+        self.assertEqual(replay.status, STATUS_IDEMPOTENT_REPLAY)
+        self.assertEqual(connection.inserts, 2)
+        self.assertEqual(connection.rows[self.record.artifact_id]["record_content_hash"], self.record.record_content_hash)
+
+        connection.rows[self.record.artifact_id]["record_content_hash"] = "deadbeef"
+        connection.conceal_existing_hash = True
+        with self.assertRaises(ShiftAuditHistoryError) as raised:
+            store.put_if_absent(self.record)
+        self.assertEqual(raised.exception.code, CODE_HISTORY_CONFLICT)
+        self.assertEqual(connection.rows[self.record.artifact_id]["record_content_hash"], "deadbeef")
 
     def test_five_proof_states_stay_distinct(self) -> None:
         status = proof_status()

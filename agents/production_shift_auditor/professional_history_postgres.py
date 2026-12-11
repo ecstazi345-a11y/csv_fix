@@ -3,6 +3,10 @@
 Transfers the I2-B put-if-absent semantics. Does not open a DSN, does not
 apply sql/psaa_professional_audit_history_v02.sql, and does not claim
 production persistence. A caller-supplied connection is required.
+
+The connection must be the limited LOGIN principal. Inside the transaction
+the adapter sets the NOLOGIN writer role and then selects one project.
+Project authority is the database grant, not this session value.
 """
 
 from __future__ import annotations
@@ -33,6 +37,8 @@ from agents.production_shift_auditor.professional_history_store import (
 
 _SCHEMA_NAME = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _BACKEND = "POSTGRESQL_NOT_PRODUCTION"
+_WRITER_ROLE = "psaa_professional_history_writer"
+_FORBIDDEN_ROLES = frozenset({"postgres", "service_role"})
 
 LOCAL_POSTGRESQL_PROOF = "NOT_PERFORMED"
 PRODUCTION_MIGRATION_APPLIED = False
@@ -70,7 +76,7 @@ class PostgresProfessionalAuditHistoryStore:
         payload = canonical_json(record.to_dict())
         try:
             with self._conn.transaction():
-                self._set_project(record.project_code)
+                self._enter_writer_scope(record.project_code)
                 if record.prior_artifact_id and not self._exists(record.prior_artifact_id, record.project_code):
                     raise ShiftAuditHistoryError(
                         CODE_HISTORY_BLOCKER,
@@ -142,7 +148,7 @@ class PostgresProfessionalAuditHistoryStore:
     ) -> Optional[ProfessionalAuditRecord]:
         try:
             with self._conn.transaction():
-                self._set_project(project_code)
+                self._enter_writer_scope(project_code)
                 row = self._fetch_row(artifact_id)
         except ShiftAuditHistoryError:
             raise
@@ -160,7 +166,7 @@ class PostgresProfessionalAuditHistoryStore:
     def list_for_project(self, project_code: str) -> tuple[ProfessionalAuditRecord, ...]:
         try:
             with self._conn.transaction():
-                self._set_project(project_code)
+                self._enter_writer_scope(project_code)
                 result = self._execute(
                     f"""
                     SELECT record_content_hash, payload_json
@@ -177,7 +183,27 @@ class PostgresProfessionalAuditHistoryStore:
             raise ShiftAuditHistoryError(CODE_HISTORY_WRITE_FAILED, "postgresql read failed") from exc
         return tuple(_checked(_as_text(payload), digest) for digest, payload in rows)
 
-    def _set_project(self, project_code: str) -> None:
+    def _enter_writer_scope(self, project_code: str) -> None:
+        """Select a granted project. The session value is not the authority."""
+
+        row = self._execute(
+            """
+            SELECT r.rolname, r.rolsuper, r.rolbypassrls
+            FROM pg_roles r
+            WHERE r.rolname = session_user
+            """,
+        ).fetchone()
+        if (
+            row is None
+            or bool(row[1])
+            or bool(row[2])
+            or str(row[0]) in _FORBIDDEN_ROLES
+        ):
+            raise ShiftAuditHistoryError(
+                CODE_HISTORY_BLOCKER,
+                "agent connection must be a limited login, not postgres, service_role, superuser, or BYPASSRLS",
+            )
+        self._execute("SELECT set_config('role', %s, true)", (_WRITER_ROLE,))
         self._execute("SELECT set_config('psaa.project_code', %s, true)", (project_code,))
 
     def _exists(self, artifact_id: str, project_code: str) -> bool:

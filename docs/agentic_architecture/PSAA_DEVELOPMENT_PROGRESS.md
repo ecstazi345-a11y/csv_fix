@@ -15,24 +15,26 @@ Checkpoints этого файла — append-only.
 |------|----------|
 | Репозиторий | `C:\csv_fix` |
 | Ветка | `wip/increment-11c-persistent-shadow-stores` |
-| HEAD | `96d538265ab6259ee888efb5fbd25ed16d768732`. I3-A выполнен локально и не закоммичен |
+| HEAD | родитель `57c93bad204f5e00677f133da7f2d889fc6c9b9a`. I3-A.1 принят поверх него |
 | Кодовый baseline | `aa0fd07922e721134ecefb07434932474905bdf2` |
 | Increment 05.3 | **ACCEPTED** |
 | I2-B | **ACCEPTED**. Контракт `psaa.professional_audit_history.v0.2`. Local durable professional memory **PROVEN**. Production persistence **NOT IMPLEMENTED** |
 | I2-C | **ACCEPTED** 11.12.2026. Local managed professional execution v0.2 **PROVEN**. Точка входа `RunControlService.start` → `PsaaManagedRuntimeLauncher.launch`. Production persistence **NOT IMPLEMENTED**. Human acceptance **NOT_IN_SCOPE** |
-| I3-A | PostgreSQL adapter implemented. SQL contract prepared и **не проверен на реальном сервере**. Mock transport verification completed. Local PostgreSQL proof **NOT PERFORMED**. Production migration **NOT APPLIED**. Production persistence **NOT PROVEN** |
+| I3-A | **ACCEPTED** в границах адаптера и детерминированных тестов. SHA `57c93bad204f5e00677f133da7f2d889fc6c9b9a`. SQL на реальном сервере не проверялся |
+| I3-A.1 | **ACCEPTED** в границах SQL-контракта и детерминированных тестов. SQL security hardening implemented. Project grant authority — в предложенном SQL. JSON integrity усилена. Lineage protection implemented. Limited login/writer roles — в предложенном SQL. Mock transport verification completed. Local PostgreSQL proof **ENVIRONMENT_BLOCKED**. Это не программная регрессия. Production migration **NOT APPLIED**. Production persistence **NOT PROVEN** |
 | Lessons_2 | `C:\Users\1\LESSON_2`, HEAD `2c4445840cf68ff64cffecbe5a9a9dd21808be04`, `main` совпадает с `origin/main`. Каталог не изменять |
 | Сопоставимый baseline тестов | **469 PASS** на `aa0fd079`: 452 теста до Increment 05.2 и 17 тестов `tests/test_psaa_s11_trusted_research_grant.py` |
 | Результат до I2-B | **478 PASS** на `2a6a345`: baseline 469 и 9 тестов Increment 05.3. Checkpoint 05.3 не переписывается |
 | Результат до I2-C | **488 PASS** на `56c0501`. 10 тестов I2-B входят в 488. Checkpoint I2-B не переписывается |
 | Результат до I3-A | **493 PASS** на `96d5382`. 5 тестов I2-C входят в 493. Checkpoint I2-C не переписывается |
-| Актуальный результат | **501 PASS**, FAIL 0, ERROR 0, SKIP 0. Обнаружено 501, выполнено 501, 8.999 с. Команда: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. 8 тестов `tests/test_psaa_i3a_postgres_history_adapter.py` входят в эти 501 и отдельно не прибавляются |
+| Результат до I3-A.1 | **501 PASS** на `57c93ba`. 8 тестов I3-A входят в 501. Checkpoint I3-A не переписывается |
+| Актуальный результат | **503 PASS**, FAIL 0, ERROR 0, SKIP 0. Обнаружено 503, выполнено 503, 9.176 с. Команда: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. 10 тестов `tests/test_psaa_i3a_postgres_history_adapter.py` входят в эти 503 и отдельно не прибавляются |
 | Историческая запись 486 PASS | сохранена в журнале 09.12.2026 и не является отдельным прогоном. 486 = 469 + повторный учёт тех же 17 тестов Increment 05.2. Причина и проверка 10.12.2026 записаны в checkpoint Increment 05.3 ниже |
 | Production readiness | **NOT PROVEN** |
 | Independent external research | **NOT PROVEN** |
 | Live engineering estimation | **NOT PROVEN** |
 | Новый внешний запуск | не выполнялся. Потреблённое полномочие не восстановлено |
-| Следующая работа | отдельное согласование владельцем SQL `sql/psaa_professional_audit_history_v02.sql`, затем доказательство на изолированном PostgreSQL. Production migration не применяется. Django не начинается |
+| Следующая работа | I3-B: минимальная рабочая поверхность Django на доказанном SQLite и заменяемом storage adapter. Этот commit её не начинает. PostgreSQL/Supabase остаётся отдельной незавершённой задачей перед промышленной эксплуатацией |
 
 Документационный commit, который вводит этот файл, лежит поверх кодового baseline. Его SHA смотреть через `git log -1 -- docs/agentic_architecture/PSAA_DEVELOPMENT_PROGRESS.md`.
 
@@ -302,3 +304,27 @@ SQL-контракт содержит первичный ключ артефак
 Фактический прогон: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. Обнаружено 501, выполнено 501, **PASS 501**, FAIL 0, ERROR 0, SKIP 0, 8.999 с. До I3-A сопоставимый результат был 493 PASS. 8 новых тестов входят в 501.
 
 I3-A принят 11.12.2026 в границах реализации адаптера и детерминированных тестов. Подготовленный SQL не обозначается как проверенный на реальном сервере. Следующий шаг — отдельное согласование владельцем полного SQL и доказательство на изолированном PostgreSQL. Production migration не является этим шагом. Django не начат.
+
+============================================================
+CHECKPOINT — 2026-12-11 — PSAA v0.2 — I3-A.1
+============================================================
+
+## Граница проекта и целостность SQL
+
+EOS-SEC остаётся воротами приложения до адаптера. `AgentExecutionContext` прямо назван переходной локальной личностью и не является проверенным членством в проекте, поэтому он не принят как полномочие PostgreSQL.
+
+Доверенный источник проекта в предложении — таблица `psaa_professional_history_project_grant`. Её пишет владелец объектов, не агент. Функция `psaa_professional_history_project_allowed` смотрит `session_user`. Параметр `psaa.project_code` только выбирает один уже выданный проект. Смена параметра без строки grant доступ не даёт.
+
+`psaa_professional_history_login` — LOGIN, NOINHERIT, NOSUPERUSER, NOBYPASSRLS. `psaa_professional_history_writer` — NOLOGIN, только SELECT и INSERT. Адаптер внутри транзакции делает `set_config('role', ..., true)`, затем ставит селектор проекта. Соединение `postgres`, `service_role`, superuser или BYPASSRLS отклоняется до записи. Секрет аутентификации в файл SQL не входит.
+
+CHECK больше не проходит при отсутствии ключа или JSON null: сравнение, давшее NULL, свёрнуто в false. Совпадение колонки и поля JSON — структурная согласованность, не криптографическая проверка содержания. Проверка содержания остаётся в `assert_record_integrity` и чтении через `_checked`. Заявленный prior должен существовать в том же проекте. UPDATE, DELETE и TRUNCATE для истории отклоняются триггером; у writer эти права отозваны. `storage_backend` остаётся `POSTGRESQL_NOT_PRODUCTION`, `production_migration_applied` остаётся false.
+
+Конкурентная ветка адаптера после `ON CONFLICT DO NOTHING` перечитывает существующую строку: тот же hash даёт `IDEMPOTENT_REPLAY`, другой hash даёт `PSAA_HISTORY_CONFLICT` и не заменяет строку. Это проверено скриптованным транспортом, не сервером PostgreSQL.
+
+Live PostgreSQL proof: **ENVIRONMENT_BLOCKED**. Порты `127.0.0.1:5432` и `127.0.0.1:55432` закрыты. Процесса PostgreSQL, службы, `psql` и каталога установки нет. Docker недоступен. Новая инфраструктура не устанавливалась. Производственная Supabase не использовалась. Отсутствие PostgreSQL не является программной регрессией: детерминированный набор прошёл полностью.
+
+Фактический прогон: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. Обнаружено 503, выполнено 503, **PASS 503**, FAIL 0, ERROR 0, SKIP 0, 9.176 с. До I3-A.1 сопоставимый результат был 501 PASS. 2 новых теста входят в 503.
+
+I3-A.1 принят 11.12.2026 в границах исправленного SQL-контракта и детерминированных тестов. Раздельно: SQL security hardening implemented; project grant authority implemented in proposed SQL; JSON integrity checks strengthened; lineage protection implemented; limited login/writer roles implemented in proposed SQL; mock transport verification completed; local PostgreSQL proof **ENVIRONMENT_BLOCKED**; production migration **NOT APPLIED**; production persistence **NOT PROVEN**. Подготовленный SQL на сервере не исполнялся.
+
+Следующий шаг — I3-B, минимальная рабочая поверхность Django на доказанном SQLite и заменяемом storage adapter. Этот checkpoint её не начинает. Подключение PostgreSQL/Supabase остаётся отдельной незавершённой задачей перед промышленной эксплуатацией.

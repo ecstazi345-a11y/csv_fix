@@ -18,6 +18,8 @@
         <div class="nav-section">Обзор</div>
         <a href="{% url 'home' %}" class="{% if request.resolver_match.url_name == 'home' %}active{% endif %}">Главная</a>
         <a href="{% url 'architecture' %}" class="{% if request.resolver_match.url_name == 'architecture' %}active{% endif %}">Архитектура исполнения</a>
+        <div class="nav-section">Аудит смены</div>
+        <a href="{% url 'psaa_workspace' %}" class="{% if request.resolver_match.url_name == 'psaa_workspace' or request.resolver_match.url_name == 'psaa_run' or request.resolver_match.url_name == 'psaa_artifact' %}active{% endif %}">Цифровой аудитор</a>
         <div class="nav-section">Решения человека</div>
         <a href="{% url 'labor_norm_decision' %}" class="{% if request.resolver_match.url_name == 'labor_norm_decision' %}active{% endif %}">Решение по трудовой норме</a>
       </nav>

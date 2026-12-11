@@ -31,6 +31,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "dynamis.apps.DynamisConfig",
+    "psaa_auditor.apps.PsaaAuditorConfig",
 ]
 
 MIDDLEWARE = [
@@ -81,6 +82,31 @@ STATIC_URL = "/static/"
 STATICFILES_DIRS = [WEB_DIR / "dynamis" / "static"]
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# PSAA local test workspace. Professional history is not Django's db.sqlite3.
+_PSAA_RUNTIME = REPO_ROOT / ".runtime" / "psaa"
+PSAA_LOCAL_TEST_MODE = os.getenv("PSAA_LOCAL_TEST_MODE", "1").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+PSAA_HISTORY_BACKEND = os.getenv("PSAA_HISTORY_BACKEND", "sqlite").strip() or "sqlite"
+PSAA_HISTORY_DB_PATH = os.getenv(
+    "PSAA_HISTORY_DB_PATH",
+    str(_PSAA_RUNTIME / "professional_audit_history.sqlite"),
+)
+PSAA_OBSERVABILITY_DB_PATH = os.getenv(
+    "PSAA_OBSERVABILITY_DB_PATH",
+    str(_PSAA_RUNTIME / "managed_observability.sqlite"),
+)
+# Detached by default. An HTTP response is launch acceptance, not audit completion.
+PSAA_SYNC_EXECUTION = os.getenv("PSAA_SYNC_EXECUTION", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 # Allow importing services.* from repo root and web apps from web/.
 import sys  # noqa: E402

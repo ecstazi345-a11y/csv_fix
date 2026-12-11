@@ -1,0 +1,30 @@
+{% extends "dynamis/base.html" %}
+{% block title %}PSAA — статус запуска{% endblock %}
+{% block content %}
+  <h1 class="page-title">Статус запуска</h1>
+  <p class="page-lead">TEST MODE. Ответ HTTP не является завершением профессионального аудита. Статус ниже читается из managed runtime.</p>
+  <p>Управленческое решение человека: отсутствует ({{ human_acceptance_decision }}). Кнопка приёмки не предусмотрена.</p>
+  <p>Идентификатор запуска: {{ run_id|default:"не выдан" }}</p>
+  {% if error_text %}
+    <p>Ошибка: {{ error_text }}</p>
+  {% endif %}
+  {% if result %}
+    <p>Фактический статус: {{ result.completion_status.value }}</p>
+    <p>Профессиональная оценка завершена: {{ result.professional_evaluation_completed }}</p>
+    <p>Статус долговечного хранения: {{ result.persistence_status }}</p>
+    <p>Идентификатор сохранённого артефакта:
+      {% if result.professional_artifact_id %}
+        <a href="{% url 'psaa_artifact' result.professional_artifact_id %}">{{ result.professional_artifact_id }}</a>
+      {% else %}
+        не выдан
+      {% endif %}
+    </p>
+    {% if result.error_code or result.safe_error_summary %}
+      <p>Ошибка исполнения: {{ result.error_code }} {{ result.safe_error_summary }}</p>
+    {% endif %}
+  {% else %}
+    <p>Результат этого запуска в текущем процессе ещё не записан либо процесс уже перезапущен. Сохранённый артефакт остаётся в истории.</p>
+  {% endif %}
+  <p><a href="{% url 'psaa_run' run_id %}">Обновить статус</a></p>
+  <p><a href="{% url 'psaa_workspace' %}">К списку смен</a></p>
+{% endblock %}

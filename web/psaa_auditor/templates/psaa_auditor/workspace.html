@@ -1,0 +1,40 @@
+{% extends "dynamis/base.html" %}
+{% block title %}PSAA — локальный тестовый режим{% endblock %}
+{% block content %}
+  <h1 class="page-title">Цифровой аудитор смены</h1>
+  <p class="page-lead">TEST MODE. Это обезличенная фикстура, не производственная смена. Локальный тестовый режим не является промышленной защитой.</p>
+  <p>Управленческое решение человека: отсутствует ({{ human_acceptance_decision }}). Приёмка здесь не выполняется.</p>
+
+  <section class="card">
+    <h2>Доступная смена</h2>
+    {% for shift in shifts %}
+      <p>Проект: {{ shift.project_code }}</p>
+      <p>Дата: {{ shift.work_date }}</p>
+      <p>Смена: {{ shift.shift_type }}</p>
+      <p>Звено: {{ shift.crew_id }}</p>
+      <p>Источник: {{ shift.source_kind }}</p>
+      <p>Инженерный контекст: {% if shift.engineering_context %}{{ shift.engineering_context }}{% else %}не передан{% endif %}</p>
+      <p>Исходный идентификатор: {% if shift.source_record_id %}{{ shift.source_record_id }}{% else %}не задан{% endif %}</p>
+      <p>{{ shift.label }}</p>
+      <form method="post" action="{% url 'psaa_start' %}">
+        {% csrf_token %}
+        <input type="hidden" name="shift_key" value="{{ shift.shift_key }}">
+        <button type="submit">Запустить аудит</button>
+      </form>
+    {% empty %}
+      <p>Серверный каталог смен пуст.</p>
+    {% endfor %}
+  </section>
+
+  <section class="card">
+    <h2>Сохранённые результаты</h2>
+    {% for record in history %}
+      <p>
+        <a href="{% url 'psaa_artifact' record.artifact_id %}">{{ record.artifact_id }}</a>
+        — {{ record.schema_version }}, аудит {{ record.audited_at_utc }}
+      </p>
+    {% empty %}
+      <p>Сохранённых результатов нет. Открытие этой страницы аудит не запускает.</p>
+    {% endfor %}
+  </section>
+{% endblock %}

@@ -1,0 +1,63 @@
+{% extends "dynamis/base.html" %}
+{% block title %}PSAA — сохранённый результат{% endblock %}
+{% block content %}
+  <h1 class="page-title">Сохранённый профессиональный результат</h1>
+  <p class="page-lead">TEST MODE. Значения прочитаны из сохранённого артефакта. Страница их не вычисляет.</p>
+
+  <section class="card">
+    <h2>Контекст</h2>
+    <p>Проект: {{ record.project_code }}</p>
+    <p>Дата: {{ record.work_date }}</p>
+    <p>Смена: {{ record.shift_type|default:"не указана" }}</p>
+    <p>Звено: {{ record.crew_id }}</p>
+    <p>Инженерный контекст: {% if record.production_context %}передан в артефакте{% else %}не передан тестовым источником{% endif %}</p>
+    <p>Исходные идентификаторы:
+      {% if record.source_record_ids %}{{ record.source_record_ids|join:", " }}{% else %}не заданы{% endif %}
+    </p>
+    <p>Версия схемы: {{ record.schema_version }}</p>
+    <p>Дата аудита: {{ record.audited_at_utc }}</p>
+    <p>Идентификатор артефакта: {{ record.artifact_id }}</p>
+  </section>
+
+  <section class="card">
+    <h2>Критерии</h2>
+    {% for item in criteria %}
+      <p>
+        {{ item.criterion_id }} — {{ item.evaluation_status }} / {{ item.applicability }}
+        {% if item.reason_codes %}; основания: {{ item.reason_codes|join:", " }}{% endif %}
+        {% if item.professional_findings %}; замечания: {{ item.professional_findings|join:", " }}{% endif %}
+        {% if item.blocking_conditions %}; ограничения критерия: {{ item.blocking_conditions|join:", " }}{% endif %}
+      </p>
+    {% endfor %}
+  </section>
+
+  <section class="card">
+    <h2>Ограничения</h2>
+    {% for item in limitations %}
+      <p>{{ item }}</p>
+    {% empty %}
+      <p>Отдельные ограничения в артефакте не записаны.</p>
+    {% endfor %}
+  </section>
+
+  <section class="card">
+    <h2>Профессиональная рекомендация</h2>
+    <p>Схема: {{ recommendation.schema_version }}</p>
+    <p>Готовность распределения: {{ recommendation.allocation.allocation_readiness }}</p>
+    <p>Баланс применён: {{ recommendation.allocation.balance_applied }}</p>
+    <p>Семантика труда: {{ recommendation.allocation.semantics_authority }}</p>
+    {% for bucket in recommendation.allocation.buckets %}
+      <p>{{ bucket.category }}: {{ bucket.authoritative_man_minutes|default:"нет авторитетного количества" }}</p>
+    {% endfor %}
+    <p>Независимый ориентир:
+      {% if recommendation.independent_labor_source_research_proven %}
+        получен
+      {% else %}
+        не получен
+      {% endif %}
+    </p>
+    <p>Документальная готовность читается из статусов сохранённых критериев, в том числе K16: см. список выше.</p>
+    <p>Управленческое решение человека: отсутствует ({{ recommendation.human_acceptance_decision }}). Приёмка не выдана: {{ recommendation.managerial_acceptance_issued }}.</p>
+  </section>
+  <p><a href="{% url 'psaa_workspace' %}">К списку сохранённых результатов</a></p>
+{% endblock %}

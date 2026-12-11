@@ -15,26 +15,28 @@ Checkpoints этого файла — append-only.
 |------|----------|
 | Репозиторий | `C:\csv_fix` |
 | Ветка | `wip/increment-11c-persistent-shadow-stores` |
-| HEAD | родитель `57c93bad204f5e00677f133da7f2d889fc6c9b9a`. I3-A.1 принят поверх него |
+| HEAD | родитель `8166c4df199b5970ad1ed627eac5d2a70e8030ad`. I3-B.1 принят поверх него |
 | Кодовый baseline | `aa0fd07922e721134ecefb07434932474905bdf2` |
 | Increment 05.3 | **ACCEPTED** |
 | I2-B | **ACCEPTED**. Контракт `psaa.professional_audit_history.v0.2`. Local durable professional memory **PROVEN**. Production persistence **NOT IMPLEMENTED** |
 | I2-C | **ACCEPTED** 11.12.2026. Local managed professional execution v0.2 **PROVEN**. Точка входа `RunControlService.start` → `PsaaManagedRuntimeLauncher.launch`. Production persistence **NOT IMPLEMENTED**. Human acceptance **NOT_IN_SCOPE** |
 | I3-A | **ACCEPTED** в границах адаптера и детерминированных тестов. SHA `57c93bad204f5e00677f133da7f2d889fc6c9b9a`. SQL на реальном сервере не проверялся |
-| I3-A.1 | **ACCEPTED** в границах SQL-контракта и детерминированных тестов. SQL security hardening implemented. Project grant authority — в предложенном SQL. JSON integrity усилена. Lineage protection implemented. Limited login/writer roles — в предложенном SQL. Mock transport verification completed. Local PostgreSQL proof **ENVIRONMENT_BLOCKED**. Это не программная регрессия. Production migration **NOT APPLIED**. Production persistence **NOT PROVEN** |
+| I3-A.1 | **ACCEPTED** в границах SQL-контракта и детерминированных тестов. SHA `8166c4df199b5970ad1ed627eac5d2a70e8030ad`. Local PostgreSQL proof **ENVIRONMENT_BLOCKED**. Production migration **NOT APPLIED**. Production persistence **NOT PROVEN** |
+| I3-B.1 | **ACCEPTED** в границах локальной интеграции Django и PSAA v0.2. Приложение `psaa_auditor`, URL `/psaa/`. Контрольная фикстура: COMPLETED, хранение CONFIRMED, чтение после нового процесса. TEST MODE. Production readiness **NOT PROVEN** |
 | Lessons_2 | `C:\Users\1\LESSON_2`, HEAD `2c4445840cf68ff64cffecbe5a9a9dd21808be04`, `main` совпадает с `origin/main`. Каталог не изменять |
 | Сопоставимый baseline тестов | **469 PASS** на `aa0fd079`: 452 теста до Increment 05.2 и 17 тестов `tests/test_psaa_s11_trusted_research_grant.py` |
 | Результат до I2-B | **478 PASS** на `2a6a345`: baseline 469 и 9 тестов Increment 05.3. Checkpoint 05.3 не переписывается |
 | Результат до I2-C | **488 PASS** на `56c0501`. 10 тестов I2-B входят в 488. Checkpoint I2-B не переписывается |
 | Результат до I3-A | **493 PASS** на `96d5382`. 5 тестов I2-C входят в 493. Checkpoint I2-C не переписывается |
 | Результат до I3-A.1 | **501 PASS** на `57c93ba`. 8 тестов I3-A входят в 501. Checkpoint I3-A не переписывается |
-| Актуальный результат | **503 PASS**, FAIL 0, ERROR 0, SKIP 0. Обнаружено 503, выполнено 503, 9.176 с. Команда: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. 10 тестов `tests/test_psaa_i3a_postgres_history_adapter.py` входят в эти 503 и отдельно не прибавляются |
+| Результат до I3-B.1 | **503 PASS** на `8166c4d`. 10 тестов I3-A входят в 503. Checkpoint I3-A.1 не переписывается |
+| Актуальный результат | **511 PASS**, FAIL 0, ERROR 0, SKIP 0. Обнаружено 511, выполнено 511, 11.299 с. Команда: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. 8 тестов `tests/test_psaa_i3b_django_workspace.py` входят в эти 511 и отдельно не прибавляются |
 | Историческая запись 486 PASS | сохранена в журнале 09.12.2026 и не является отдельным прогоном. 486 = 469 + повторный учёт тех же 17 тестов Increment 05.2. Причина и проверка 10.12.2026 записаны в checkpoint Increment 05.3 ниже |
 | Production readiness | **NOT PROVEN** |
 | Independent external research | **NOT PROVEN** |
 | Live engineering estimation | **NOT PROVEN** |
 | Новый внешний запуск | не выполнялся. Потреблённое полномочие не восстановлено |
-| Следующая работа | I3-B: минимальная рабочая поверхность Django на доказанном SQLite и заменяемом storage adapter. Этот commit её не начинает. PostgreSQL/Supabase остаётся отдельной незавершённой задачей перед промышленной эксплуатацией |
+| Следующая работа | I3-B.2: подключение реальных производственных смен. Этот commit её не начинает. PostgreSQL/Supabase остаётся отдельной незавершённой задачей |
 
 Документационный commit, который вводит этот файл, лежит поверх кодового baseline. Его SHA смотреть через `git log -1 -- docs/agentic_architecture/PSAA_DEVELOPMENT_PROGRESS.md`.
 
@@ -328,3 +330,23 @@ Live PostgreSQL proof: **ENVIRONMENT_BLOCKED**. Порты `127.0.0.1:5432` и `
 I3-A.1 принят 11.12.2026 в границах исправленного SQL-контракта и детерминированных тестов. Раздельно: SQL security hardening implemented; project grant authority implemented in proposed SQL; JSON integrity checks strengthened; lineage protection implemented; limited login/writer roles implemented in proposed SQL; mock transport verification completed; local PostgreSQL proof **ENVIRONMENT_BLOCKED**; production migration **NOT APPLIED**; production persistence **NOT PROVEN**. Подготовленный SQL на сервере не исполнялся.
 
 Следующий шаг — I3-B, минимальная рабочая поверхность Django на доказанном SQLite и заменяемом storage adapter. Этот checkpoint её не начинает. Подключение PostgreSQL/Supabase остаётся отдельной незавершённой задачей перед промышленной эксплуатацией.
+
+============================================================
+CHECKPOINT — 2026-12-11 — PSAA v0.2 — I3-B.1
+============================================================
+
+## Локальная страница Django
+
+Новый проект Django не создавался. Использован существующий контур `web/`: Django 5.2.17, приложение `dynamis`, маршруты `config.urls`, сессии в подписанных cookies. Промышленной аутентификации нет. PSAA вынесен в приложение `psaa_auditor` и не смешивается с Constructor.
+
+Точка входа: `http://127.0.0.1:8765/psaa/`. Запуск: `.\.venv\Scripts\python.exe web\manage.py runserver 127.0.0.1:8765`. POST `/psaa/start/` вызывает `RunControlService.start` и `PsaaManagedRuntimeLauncher`. View не вызывает `assess_shift`. Исполнение по умолчанию отделено от HTTP-запроса. Ответ HTTP не считается завершением аудита.
+
+Хранилище: `PSAA_HISTORY_BACKEND=sqlite`, путь `PSAA_HISTORY_DB_PATH`, по умолчанию `.runtime/psaa/professional_audit_history.sqlite`. Каталог `.runtime/` не входит в Git. `web/db.sqlite3` для профессиональной истории отклоняется. PostgreSQL adapter не подключается и DSN не открывает. SQL production migration не применялся. Supabase для записи не используется.
+
+Источник первого доказательства — обезличенная фикстура `FIXTURE_INSULATION_DEMO`. Страница помечена TEST MODE. Код проекта из браузера не принимается: сервер берёт смену только из своего каталога. Чужой проект получает отказ. Локальный тестовый режим не является production security.
+
+Проверка в браузере: страница открылась, запуск прошёл через managed runtime, статус стал COMPLETED, хранение CONFIRMED, артефакт К01–К16 прочитан из SQLite. Повторное открытие списка аудит не запускает. Новый процесс прочитал тот же файл и 16 критериев. Управленческая приёмка не создана: `NOT_IN_SCOPE`. Внешний исследовательский API не вызывался.
+
+Фактический прогон PSAA: обнаружено 511, выполнено 511, **PASS 511**, FAIL 0, ERROR 0, SKIP 0, 11.299 с. До I3-B.1 было 503 PASS. 8 новых тестов входят в 511. Отдельно: Django system check **PASS** и 2 Django PASS (`test_home_get_200`, `test_navigation_includes_architecture`). Они в 511 не входят.
+
+I3-B.1 принят 11.12.2026 в границах локальной интеграции Django и программного PSAA v0.2. Production readiness остаётся **NOT PROVEN**. Следующий этап — I3-B.2, подключение реальных производственных смен. Этот checkpoint его не начинает.

@@ -262,7 +262,12 @@ class SnapshotAndCoreTests(_Harness):
         artifact_before = evaluate_s01(before, audit_id="map-compat").to_dict()
         _map(*rows)
         self.assertEqual(before.to_dict(), before_dict)
-        self.assertEqual(evaluate_s01(before, audit_id="map-compat").to_dict(), artifact_before)
+        artifact_after = evaluate_s01(before, audit_id="map-compat").to_dict()
+        self.assertIn("created_at_utc", artifact_before)
+        self.assertIn("created_at_utc", artifact_after)
+        artifact_before.pop("created_at_utc")
+        artifact_after.pop("created_at_utc")
+        self.assertEqual(artifact_after, artifact_before)
         fixture = build_insulation_pipeline_fixture()
         fixture_artifact = evaluate_s01(fixture, audit_id="hist-compat")
         record = build_history_record(

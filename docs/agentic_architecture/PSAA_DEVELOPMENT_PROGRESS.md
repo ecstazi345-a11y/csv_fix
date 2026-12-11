@@ -15,20 +15,22 @@ Checkpoints этого файла — append-only.
 |------|----------|
 | Репозиторий | `C:\csv_fix` |
 | Ветка | `wip/increment-11c-persistent-shadow-stores` |
-| HEAD | родитель `2a6a345dd70b8261c7ad7d73bb19114a01073f16`. SHA этого commit смотреть через `git log -1` |
+| HEAD | родитель `56c05010506e34023b424fbbd2c24346bb82b06c`. SHA этого commit смотреть через `git log -1` |
 | Кодовый baseline | `aa0fd07922e721134ecefb07434932474905bdf2` |
 | Increment 05.3 | **ACCEPTED** |
-| I2-B | **ACCEPTED**. Контракт `psaa.professional_audit_history.v0.2`. Local durable professional memory **PROVEN**. Production persistence **NOT IMPLEMENTED**. Managed runtime v0.2 integration **NOT IMPLEMENTED** |
+| I2-B | **ACCEPTED**. Контракт `psaa.professional_audit_history.v0.2`. Local durable professional memory **PROVEN**. Production persistence **NOT IMPLEMENTED** |
+| I2-C | **ACCEPTED** 11.12.2026. Local managed professional execution v0.2 **PROVEN**. Точка входа `RunControlService.start` → `PsaaManagedRuntimeLauncher.launch`. Production persistence **NOT IMPLEMENTED**. Human acceptance **NOT_IN_SCOPE** |
 | Lessons_2 | `C:\Users\1\LESSON_2`, HEAD `2c4445840cf68ff64cffecbe5a9a9dd21808be04`, `main` совпадает с `origin/main`. Каталог не изменять |
 | Сопоставимый baseline тестов | **469 PASS** на `aa0fd079`: 452 теста до Increment 05.2 и 17 тестов `tests/test_psaa_s11_trusted_research_grant.py` |
 | Результат до I2-B | **478 PASS** на `2a6a345`: baseline 469 и 9 тестов Increment 05.3. Checkpoint 05.3 не переписывается |
-| Актуальный результат | **488 PASS**, FAIL 0, ERROR 0, SKIP 0. Обнаружено 488, выполнено 488. Команда: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. 10 тестов `tests/test_psaa_i2b_professional_history.py` входят в эти 488 и отдельно не прибавляются |
+| Результат до I2-C | **488 PASS** на `56c0501`. 10 тестов I2-B входят в 488. Checkpoint I2-B не переписывается |
+| Актуальный результат | **493 PASS**, FAIL 0, ERROR 0, SKIP 0. Обнаружено 493, выполнено 493, 13.351 с. Команда: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. 5 тестов `tests/test_psaa_i2c_managed_professional_execution.py` входят в эти 493 и отдельно не прибавляются |
 | Историческая запись 486 PASS | сохранена в журнале 09.12.2026 и не является отдельным прогоном. 486 = 469 + повторный учёт тех же 17 тестов Increment 05.2. Причина и проверка 10.12.2026 записаны в checkpoint Increment 05.3 ниже |
 | Production readiness | **NOT PROVEN** |
 | Independent external research | **NOT PROVEN** |
 | Live engineering estimation | **NOT PROVEN** |
 | Новый внешний запуск | не выполнялся. Потреблённое полномочие не восстановлено |
-| Следующая работа | интеграция v0.2 в managed runtime. Этот checkpoint её не начинает |
+| Следующая работа | не начата. I3 этим commit не начинается |
 
 Документационный commit, который вводит этот файл, лежит поверх кодового baseline. Его SHA смотреть через `git log -1 -- docs/agentic_architecture/PSAA_DEVELOPMENT_PROGRESS.md`.
 
@@ -251,3 +253,25 @@ CHECKPOINT — 2026-12-10 — PSAA v0.2 — I2-B
 Фактический прогон: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. Обнаружено 488, выполнено 488, **PASS 488**, FAIL 0, ERROR 0, SKIP 0, 7.018 с. До I2-B сопоставимый результат был 478 PASS. 10 новых тестов входят в 488.
 
 Ограничения: независимый внешний норматив **NOT PROVEN**, production readiness **NOT PROVEN**, production persistence **NOT IMPLEMENTED**, managed runtime v0.2 integration **NOT IMPLEMENTED**. I2-B принят в границах доказанного локального хранения. Следующий этап — интеграция v0.2 в managed runtime; этот checkpoint её не начинает.
+
+============================================================
+CHECKPOINT — 2026-12-10 — PSAA v0.2 — I2-C
+============================================================
+
+## Управляемое исполнение v0.2
+
+Новый оркестратор не создавался. Точка входа прежняя: `RunControlService.start` передаёт запуск в `PsaaManagedRuntimeLauncher.launch`. Если хранилище I2-B не передано, выполняется прежний путь v0.1: `assess_shift`, процесс-локальный результат, `durable_professional_history = false`. Если хранилище передано, launcher один раз вызывает существующий `run_joint_professional_execution`: доверенный источник или тестовый резолвер, неизменяемый снимок, расширенный контекст когда он фактически получен, S01–S12, К01–К16, частичная рекомендация. К12 по-прежнему вычисляется существующим оценщиком после остальных критериев. Повторного профессионального анализа нет.
+
+Рекомендация не получила второй алгоритм. Сохранены структурированные ограничения: К12 не распределяет пять категорий, К08 не распределяет труд, независимый ориентир не является автоматическим основанием рекомендации, неизвестная семантика не является доказанным фондом. Внешний OpenAI Research Adapter не вызывается. Отсутствие независимого источника не останавливает аудит. Оценщик по-прежнему не объявляет собственную долговечность, managed runtime и управленческую приёмку.
+
+После вычисления launcher формирует `psaa.professional_audit_history.v0.2` и пишет его через `execute_persist_professional_audit_history`. Успешное завершение v0.2 требует подтверждённой записи. Результат запуска различает идентификатор запуска, hash источника, технический статус, завершённость оценки v0.2, статус сохранения, идентификатор артефакта, схему и hash. Технический успех не означает достаточность данных, положительную рекомендацию, производственную долговечность или решение человека.
+
+Отказы: недоступный источник не создаёт артефакт; ошибка записи оставляет вычисленную оценку в процесс-локальном результате и не выдаёт идентификатор долговечного артефакта; чужой проект и контекст Constructor не получают запись. Повтор того же запроса Run Control не создаёт вторую строку. Новое содержание источника сохраняется отдельной версией, прежняя строка остаётся. Незаявленная lineage не достраивается.
+
+Доказательство: управляемый запуск через launcher, изолированный временный SQLite и чтение новым процессом. Идентичность и hash совпали. `web/db.sqlite3` и производственная Supabase не использовались. Локальный SQLite не является production persistence.
+
+Фактический прогон: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. Обнаружено 493, выполнено 493, **PASS 493**, FAIL 0, ERROR 0, SKIP 0, 13.351 с. До I2-C сопоставимый результат был 488 PASS. 5 новых тестов входят в 493.
+
+`created_at_utc` исключён из сравнения артефактов v0.1 в `tests/test_psaa_v02_source_mapping.py` только потому, что это недетерминированное время создания. Профессиональное содержание артефакта сравнивается полностью и этой поправкой не ослабляется.
+
+Ограничения: independent external research **NOT PROVEN**, production readiness **NOT PROVEN**, production persistence **NOT IMPLEMENTED**, human acceptance **NOT_IN_SCOPE**. EOS-SEC, изоляция проектов и совместимость пути v0.1 сохранены. I2-C принят 11.12.2026 в границах локального управляемого исполнения. I3 не начат.

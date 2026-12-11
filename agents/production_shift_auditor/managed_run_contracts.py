@@ -33,6 +33,13 @@ CODE_PSAA_INVALID_INPUT = "PSAA_INVALID_INPUT"
 CODE_PSAA_MISSING_SOURCE = "PSAA_MISSING_SOURCE"
 CODE_PSAA_AGENT_IDENTITY = "PSAA_AGENT_IDENTITY"
 CODE_PSAA_EXECUTION_FAILED = "PSAA_EXECUTION_FAILED"
+CODE_PSAA_HISTORY_PERSIST_FAILED = "PSAA_HISTORY_PERSIST_FAILED"
+
+PERSISTENCE_NOT_REQUESTED = "NOT_REQUESTED"
+PERSISTENCE_NOT_CONFIRMED = "NOT_CONFIRMED"
+PERSISTENCE_CONFIRMED = "CONFIRMED"
+PERSISTENCE_FAILED = "FAILED"
+PRODUCTION_PERSISTENCE_NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
 
 
 class PsaaManagedCompletionStatus(str, Enum):
@@ -82,6 +89,23 @@ class PsaaManagedRunResult:
     artifact_schema_note: str = (
         "joint_ShiftProfessionalAssessment_process_local_v0.1_not_durable_history"
     )
+    persistence_status: str = PERSISTENCE_NOT_REQUESTED
+    professional_evaluation_completed: bool = False
+    professional_artifact_id: Optional[str] = None
+    professional_history_schema_version: Optional[str] = None
+    professional_artifact_content_hash: Optional[str] = None
+    professional_record_content_hash: Optional[str] = None
+    source_content_hash: Optional[str] = None
+    source_rows_content_hash: Optional[str] = None
+    persistence_outcome: Optional[str] = None
+    human_acceptance_decision: Optional[str] = None
+    recommendation_balance_applied: Optional[bool] = None
+    labor_semantics_authority: Optional[str] = None
+    integration_limitations: tuple[str, ...] = ()
+    criterion_ids: tuple[str, ...] = ()
+    production_context_present: bool = False
+    production_persistence: str = PRODUCTION_PERSISTENCE_NOT_IMPLEMENTED
+    local_durable_history: bool = False
 
     def to_safe_summary(self) -> dict[str, Any]:
         """Bounded summary safe for observability detail / Query Port refs."""

@@ -144,6 +144,7 @@ def build_professional_audit_record(
     lineage_kind: str = LINEAGE_UNSTATED,
     prior_artifact_id: Optional[str] = None,
     execution_event_id: Optional[str] = None,
+    additional_limitations: tuple[str, ...] = (),
 ) -> ProfessionalAuditRecord:
     """Serialize the available result. Missing lineage stays unstated."""
 
@@ -179,7 +180,12 @@ def build_professional_audit_record(
     diagnostic = _screen_diagnostic(research_diagnostic)
     source_snapshot = to_plain(audit_input)
     context_plain = None if production_context is None else to_plain(production_context)
-    limitations = tuple(execution.criterion_execution.evaluation.shared_limitations)
+    limitations = tuple(
+        dict.fromkeys(
+            tuple(execution.criterion_execution.evaluation.shared_limitations)
+            + tuple(additional_limitations)
+        )
+    )
     evaluation = execution.criterion_execution.evaluation
     boundaries = {
         "work_authorization_issued": evaluation.work_authorization_issued,

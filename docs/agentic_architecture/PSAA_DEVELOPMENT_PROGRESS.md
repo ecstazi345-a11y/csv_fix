@@ -9,28 +9,30 @@
 
 Checkpoints этого файла — append-only.
 
-## Current snapshot — 2026-12-10
+## Current snapshot — 2026-12-11
 
 | Поле | Значение |
 |------|----------|
 | Репозиторий | `C:\csv_fix` |
 | Ветка | `wip/increment-11c-persistent-shadow-stores` |
-| HEAD | родитель `56c05010506e34023b424fbbd2c24346bb82b06c`. SHA этого commit смотреть через `git log -1` |
+| HEAD | `96d538265ab6259ee888efb5fbd25ed16d768732`. I3-A выполнен локально и не закоммичен |
 | Кодовый baseline | `aa0fd07922e721134ecefb07434932474905bdf2` |
 | Increment 05.3 | **ACCEPTED** |
 | I2-B | **ACCEPTED**. Контракт `psaa.professional_audit_history.v0.2`. Local durable professional memory **PROVEN**. Production persistence **NOT IMPLEMENTED** |
 | I2-C | **ACCEPTED** 11.12.2026. Local managed professional execution v0.2 **PROVEN**. Точка входа `RunControlService.start` → `PsaaManagedRuntimeLauncher.launch`. Production persistence **NOT IMPLEMENTED**. Human acceptance **NOT_IN_SCOPE** |
+| I3-A | PostgreSQL adapter implemented. SQL contract prepared и **не проверен на реальном сервере**. Mock transport verification completed. Local PostgreSQL proof **NOT PERFORMED**. Production migration **NOT APPLIED**. Production persistence **NOT PROVEN** |
 | Lessons_2 | `C:\Users\1\LESSON_2`, HEAD `2c4445840cf68ff64cffecbe5a9a9dd21808be04`, `main` совпадает с `origin/main`. Каталог не изменять |
 | Сопоставимый baseline тестов | **469 PASS** на `aa0fd079`: 452 теста до Increment 05.2 и 17 тестов `tests/test_psaa_s11_trusted_research_grant.py` |
 | Результат до I2-B | **478 PASS** на `2a6a345`: baseline 469 и 9 тестов Increment 05.3. Checkpoint 05.3 не переписывается |
 | Результат до I2-C | **488 PASS** на `56c0501`. 10 тестов I2-B входят в 488. Checkpoint I2-B не переписывается |
-| Актуальный результат | **493 PASS**, FAIL 0, ERROR 0, SKIP 0. Обнаружено 493, выполнено 493, 13.351 с. Команда: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. 5 тестов `tests/test_psaa_i2c_managed_professional_execution.py` входят в эти 493 и отдельно не прибавляются |
+| Результат до I3-A | **493 PASS** на `96d5382`. 5 тестов I2-C входят в 493. Checkpoint I2-C не переписывается |
+| Актуальный результат | **501 PASS**, FAIL 0, ERROR 0, SKIP 0. Обнаружено 501, выполнено 501, 8.999 с. Команда: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. 8 тестов `tests/test_psaa_i3a_postgres_history_adapter.py` входят в эти 501 и отдельно не прибавляются |
 | Историческая запись 486 PASS | сохранена в журнале 09.12.2026 и не является отдельным прогоном. 486 = 469 + повторный учёт тех же 17 тестов Increment 05.2. Причина и проверка 10.12.2026 записаны в checkpoint Increment 05.3 ниже |
 | Production readiness | **NOT PROVEN** |
 | Independent external research | **NOT PROVEN** |
 | Live engineering estimation | **NOT PROVEN** |
 | Новый внешний запуск | не выполнялся. Потреблённое полномочие не восстановлено |
-| Следующая работа | не начата. I3 этим commit не начинается |
+| Следующая работа | отдельное согласование владельцем SQL `sql/psaa_professional_audit_history_v02.sql`, затем доказательство на изолированном PostgreSQL. Production migration не применяется. Django не начинается |
 
 Документационный commit, который вводит этот файл, лежит поверх кодового baseline. Его SHA смотреть через `git log -1 -- docs/agentic_architecture/PSAA_DEVELOPMENT_PROGRESS.md`.
 
@@ -275,3 +277,28 @@ CHECKPOINT — 2026-12-10 — PSAA v0.2 — I2-C
 `created_at_utc` исключён из сравнения артефактов v0.1 в `tests/test_psaa_v02_source_mapping.py` только потому, что это недетерминированное время создания. Профессиональное содержание артефакта сравнивается полностью и этой поправкой не ослабляется.
 
 Ограничения: independent external research **NOT PROVEN**, production readiness **NOT PROVEN**, production persistence **NOT IMPLEMENTED**, human acceptance **NOT_IN_SCOPE**. EOS-SEC, изоляция проектов и совместимость пути v0.1 сохранены. I2-C принят 11.12.2026 в границах локального управляемого исполнения. I3 не начат.
+
+============================================================
+CHECKPOINT — 2026-12-11 — PSAA v0.2 — I3-A
+============================================================
+
+## Адаптер PostgreSQL для профессиональной истории
+
+Новая система хранения не создавалась. `PostgresProfessionalAuditHistoryStore` реализует тот же протокол, что и локальный SQLite: put-if-absent, `IDEMPOTENT_REPLAY`, `PSAA_HISTORY_CONFLICT`, `PSAA_HISTORY_CORRUPT`, проверка hash, изоляция проекта, сохранение предыдущей версии и `UNSTATED`, если lineage не заявлена. Запись идёт через существующий `execute_persist_professional_audit_history`. Агент не получает произвольный SQL и не открывает DSN. `PsaaManagedRuntimeLauncher` принимает этот store без второго профессионального цикла. Ошибка транспорта или записи не подтверждает долговечность. SQLite-контур сохранён.
+
+Пять состояний разделены и не эквивалентны:
+
+- PostgreSQL/Supabase adapter implemented: **YES**, код адаптера есть;
+- SQL contract prepared: **YES**, `sql/psaa_professional_audit_history_v02.sql` подготовлен для согласования владельцем. На реальном сервере этот SQL не выполнялся и сервером не проверен;
+- mock transport verification completed: **YES**. Скриптованное соединение проверило ветви адаптера. Оно не является доказательством PostgreSQL или Supabase;
+- local PostgreSQL proof: **NOT PERFORMED**. Одноразовый сервер `127.0.0.1:55432` не ответил. Новая инфраструктура не устанавливалась;
+- production migration applied: **NO**. Файл SQL не выполнялся;
+- production persistence proven: **NO**.
+
+SQL-контракт содержит первичный ключ артефакта, полный payload, версию схемы, hash содержания и источника, индексы, запрет UPDATE и DELETE триггером, RLS с `psaa.project_code`, роль только на SELECT и INSERT, отзыв прав у `public`, `anon` и `authenticated`. Конкурентная вставка рассчитана на `INSERT ... ON CONFLICT DO NOTHING` внутри транзакции с повторным сравнением hash. Это граница базы в предложении, а не выполненное доказательство на сервере. Проверка Python не заменяет её.
+
+Профессиональные результаты и алгоритм рекомендации не изменялись. Поле `production_persistence` в артефакте остаётся `NOT_IMPLEMENTED`, `supabase_migration_applied` остаётся false. Колонка `storage_backend` в предложении равна `POSTGRESQL_NOT_PRODUCTION` и не превращает строку в производственную запись.
+
+Фактический прогон: `.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_psaa*.py"`. Обнаружено 501, выполнено 501, **PASS 501**, FAIL 0, ERROR 0, SKIP 0, 8.999 с. До I3-A сопоставимый результат был 493 PASS. 8 новых тестов входят в 501.
+
+I3-A принят 11.12.2026 в границах реализации адаптера и детерминированных тестов. Подготовленный SQL не обозначается как проверенный на реальном сервере. Следующий шаг — отдельное согласование владельцем полного SQL и доказательство на изолированном PostgreSQL. Production migration не является этим шагом. Django не начат.

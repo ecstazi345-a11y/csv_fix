@@ -48,6 +48,12 @@ class SheetsGridClient(Protocol):
     ) -> None:
         ...
 
+    def get_note(self, spreadsheet_id: str, range_a1: str) -> str:
+        ...
+
+    def update_note(self, spreadsheet_id: str, range_a1: str, note: str) -> None:
+        ...
+
 
 @dataclass(frozen=True)
 class DueDateProposal:
@@ -131,6 +137,70 @@ class GoogleSheetsGridClient:
         if response.status_code != 200:
             raise SheetsWriteError(f"google_sheets_http_{response.status_code}")
 
+    def get_note(self, spreadsheet_id: str, range_a1: str) -> str:
+        response = self._session.get(
+            f"{SHEETS_API_ROOT}/{spreadsheet_id}",
+            params={
+                "ranges": range_a1,
+                "includeGridData": "true",
+                "fields": "sheets.data.rowData.values.note",
+            },
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        if response.status_code in {401, 403}:
+            raise SheetsWriteError("google_sheets_auth_required")
+        if response.status_code != 200:
+            raise SheetsWriteError(f"google_sheets_http_{response.status_code}")
+        try:
+            cell = response.json()["sheets"][0]["data"][0]["rowData"][0]["values"][0]
+        except (KeyError, IndexError, TypeError):
+            return ""
+        return str(cell.get("note") or "")
+
+    def update_note(self, spreadsheet_id: str, range_a1: str, note: str) -> None:
+        _assert_write_allowed(spreadsheet_id)
+        sheet_name, row_number, column_number = _parse_a1(range_a1)
+        sheet_id = self._sheet_id(spreadsheet_id, sheet_name)
+        response = self._session.post(
+            f"{SHEETS_API_ROOT}/{spreadsheet_id}:batchUpdate",
+            json={
+                "requests": [
+                    {
+                        "updateCells": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "startRowIndex": row_number - 1,
+                                "endRowIndex": row_number,
+                                "startColumnIndex": column_number - 1,
+                                "endColumnIndex": column_number,
+                            },
+                            "rows": [{"values": [{"note": note}]}],
+                            "fields": "note",
+                        }
+                    }
+                ]
+            },
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        if response.status_code in {401, 403}:
+            raise SheetsWriteError("google_sheets_write_forbidden")
+        if response.status_code != 200:
+            raise SheetsWriteError(f"google_sheets_http_{response.status_code}")
+
+    def _sheet_id(self, spreadsheet_id: str, sheet_name: str) -> int:
+        response = self._session.get(
+            f"{SHEETS_API_ROOT}/{spreadsheet_id}",
+            params={"fields": "sheets.properties"},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        if response.status_code != 200:
+            raise SheetsWriteError(f"google_sheets_http_{response.status_code}")
+        for sheet in response.json().get("sheets") or []:
+            props = sheet.get("properties") or {}
+            if props.get("title") == sheet_name:
+                return int(props["sheetId"])
+        raise SheetsWriteError("sheet_not_found")
+
 
 def load_due_date_proposal(path: Path | None = None) -> DueDateProposal:
     report_path = Path(path) if path is not None else DEFAULT_PROPOSAL_PATH
@@ -165,6 +235,27 @@ def load_due_date_proposal(path: Path | None = None) -> DueDateProposal:
     if not proposal.requires_manager_confirmation:
         raise SheetsWriteError("proposal_confirmation_required")
     return proposal
+
+
+def load_meeting_context(path: Path | None = None) -> dict[str, str]:
+    report_path = Path(path) if path is not None else DEFAULT_PROPOSAL_PATH
+    if not report_path.is_file():
+        raise SheetsWriteError("proposal_report_missing")
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    meeting_id = str(payload.get("meeting_id") or "").strip()
+    meeting_date = str(payload.get("meeting_date") or "").strip()
+    if not meeting_id or not meeting_date:
+        raise SheetsWriteError("meeting_context_missing")
+    kind = (
+        "тестовое совещание, не производственное"
+        if meeting_id == "increment03-test"
+        else "совещание"
+    )
+    return {
+        "meeting_id": meeting_id,
+        "meeting_date": meeting_date,
+        "meeting_kind": kind,
+    }
 
 
 def preview_due_date_change(
@@ -216,8 +307,9 @@ def apply_due_date_change(
     sheet_name: str = TASKS_SHEET_NAME,
     proposal: DueDateProposal | None = None,
     journal_path: Path | None = None,
+    proposal_path: Path | None = None,
 ) -> dict[str, Any]:
-    proposal = proposal or load_due_date_proposal()
+    proposal = proposal or load_due_date_proposal(proposal_path)
     preview = preview_due_date_change(
         client,
         spreadsheet_id=spreadsheet_id,
@@ -286,6 +378,26 @@ def apply_due_date_change(
         }
     )
     _append_journal(journal_path or DEFAULT_JOURNAL_PATH, {**result, "status": "written"})
+    note_result = apply_history_note(
+        client,
+        spreadsheet_id=spreadsheet_id,
+        confirm_note=True,
+        task_id=proposal.task_id,
+        field=proposal.field,
+        expected_current=proposal.current_value,
+        proposed_value=proposal.proposed_value,
+        sheet_name=sheet_name,
+        proposal=proposal,
+        journal_path=journal_path,
+        proposal_path=proposal_path,
+    )
+    result["note_written"] = bool(note_result.get("note_written"))
+    result["consistency"] = inspect_related_text_consistency(
+        client,
+        spreadsheet_id=spreadsheet_id,
+        sheet_name=sheet_name,
+        proposal=proposal,
+    )
     return result
 
 
@@ -410,6 +522,282 @@ def _raw_cell(row: list[Any], idx: int) -> Any:
     return row[idx]
 
 
+HISTORY_MARKER = "DYNAMIS Meeting Agent · история срока"
+RELATED_TEXT_FIELDS = (
+    ("Обязательство", "assignment"),
+    ("Ожидаемый результат", "expected_result"),
+    ("Техническое задание", "technical_spec"),
+)
+
+
+def inspect_related_text_consistency(
+    client: SheetsGridClient,
+    *,
+    spreadsheet_id: str,
+    proposal: DueDateProposal,
+    sheet_name: str = TASKS_SHEET_NAME,
+) -> dict[str, Any]:
+    _assert_test_spreadsheet(spreadsheet_id)
+    target = locate_due_date_cell(client, spreadsheet_id, sheet_name, proposal.task_id)
+    current = normalize_due_date(target.formatted_value or target.unformatted_value)
+    row = _assignment_row(client, spreadsheet_id, sheet_name, proposal.task_id)
+    warnings: list[dict[str, Any]] = []
+    old_date = proposal.current_value
+    for header, field_name in RELATED_TEXT_FIELDS:
+        text = str(row["values"].get(header) or "")
+        if old_date and old_date in text:
+            warnings.append(
+                {
+                    "field": field_name,
+                    "header": header,
+                    "cell": f"'{sheet_name}'!{_column_letter(row['columns'][header])}{row['row_number']}",
+                    "current_text": text,
+                    "proposed_text": text.replace(old_date, proposal.proposed_value),
+                    "old_value": old_date,
+                    "new_value": proposal.proposed_value,
+                    "requires_manager_confirmation": True,
+                    "write_allowed": False,
+                }
+            )
+    return {
+        "task_id": proposal.task_id,
+        "current_due_date": current,
+        "warnings": warnings,
+        "text_correction_required": bool(warnings),
+        "related_text_write": False,
+    }
+
+
+def preview_history_note(
+    client: SheetsGridClient,
+    *,
+    spreadsheet_id: str,
+    proposal: DueDateProposal,
+    journal_path: Path | None = None,
+    proposal_path: Path | None = None,
+    sheet_name: str = TASKS_SHEET_NAME,
+) -> dict[str, Any]:
+    _assert_test_spreadsheet(spreadsheet_id)
+    evidence = _execution_evidence(
+        journal_path or DEFAULT_JOURNAL_PATH,
+        spreadsheet_id,
+        proposal,
+    )
+    if evidence is None:
+        raise SheetsWriteError("execution_evidence_insufficient")
+    target = locate_due_date_cell(client, spreadsheet_id, sheet_name, proposal.task_id)
+    current = normalize_due_date(target.formatted_value or target.unformatted_value)
+    if current != proposal.proposed_value:
+        raise SheetsWriteError(
+            f"current_value_mismatch:{current or 'empty'}!={proposal.proposed_value}"
+        )
+    meeting = load_meeting_context(proposal_path)
+    entry = format_history_entry(proposal, meeting, evidence)
+    existing = client.get_note(spreadsheet_id, target.range_a1)
+    merged, changed = merge_history_note(existing, entry)
+    return {
+        "mode": "note-dry-run",
+        "spreadsheet_id": spreadsheet_id,
+        "task_id": proposal.task_id,
+        "cell": target.range_a1,
+        "current_value": current,
+        "date_write": False,
+        "note_already_present": not changed,
+        "existing_note": existing,
+        "proposed_note": merged,
+        "meeting_id": meeting["meeting_id"],
+        "meeting_kind": meeting["meeting_kind"],
+        "google_sheets_write": False,
+        "consistency": inspect_related_text_consistency(
+            client,
+            spreadsheet_id=spreadsheet_id,
+            sheet_name=sheet_name,
+            proposal=proposal,
+        ),
+    }
+
+
+def apply_history_note(
+    client: SheetsGridClient,
+    *,
+    spreadsheet_id: str,
+    confirm_note: bool,
+    task_id: str,
+    field: str,
+    expected_current: str,
+    proposed_value: str,
+    proposal: DueDateProposal,
+    journal_path: Path | None = None,
+    proposal_path: Path | None = None,
+    sheet_name: str = TASKS_SHEET_NAME,
+) -> dict[str, Any]:
+    preview = preview_history_note(
+        client,
+        spreadsheet_id=spreadsheet_id,
+        proposal=proposal,
+        journal_path=journal_path,
+        proposal_path=proposal_path,
+        sheet_name=sheet_name,
+    )
+    result = dict(preview)
+    result["note_written"] = False
+    if not confirm_note:
+        _append_journal(
+            journal_path or DEFAULT_JOURNAL_PATH,
+            {**result, "status": "note-dry-run", "quote": proposal.quote},
+        )
+        return result
+    _assert_write_allowed(spreadsheet_id)
+    if (
+        task_id != proposal.task_id
+        or field != proposal.field
+        or normalize_due_date(expected_current) != proposal.current_value
+        or normalize_due_date(proposed_value) != proposal.proposed_value
+    ):
+        raise SheetsWriteError("confirmation_does_not_match_proposal")
+    if preview["note_already_present"]:
+        result["mode"] = "note-already-applied"
+        _append_journal(
+            journal_path or DEFAULT_JOURNAL_PATH,
+            {**result, "status": "note-already-applied", "quote": proposal.quote},
+        )
+        return result
+    target = locate_due_date_cell(client, spreadsheet_id, sheet_name, proposal.task_id)
+    current = normalize_due_date(target.formatted_value or target.unformatted_value)
+    if current != proposal.proposed_value:
+        raise SheetsWriteError(
+            f"current_value_mismatch:{current or 'empty'}!={proposal.proposed_value}"
+        )
+    client.update_note(spreadsheet_id, target.range_a1, str(preview["proposed_note"]))
+    verified_note = client.get_note(spreadsheet_id, target.range_a1)
+    if HISTORY_MARKER not in verified_note or proposal.proposed_value not in verified_note:
+        raise SheetsWriteError("note_verification_failed")
+    verified_date = locate_due_date_cell(client, spreadsheet_id, sheet_name, proposal.task_id)
+    if normalize_due_date(verified_date.formatted_value or verified_date.unformatted_value) != proposal.proposed_value:
+        raise SheetsWriteError("date_changed_during_note_write")
+    if _is_date_serial(target.unformatted_value) and not _is_date_serial(verified_date.unformatted_value):
+        raise SheetsWriteError("date_type_not_preserved")
+    result.update(
+        {
+            "mode": "note-write",
+            "note_written": True,
+            "google_sheets_write": True,
+            "verified_note": verified_note,
+        }
+    )
+    _append_journal(
+        journal_path or DEFAULT_JOURNAL_PATH,
+        {**result, "status": "note-written", "quote": proposal.quote},
+    )
+    return result
+
+
+def format_history_entry(
+    proposal: DueDateProposal,
+    meeting: dict[str, str],
+    evidence: dict[str, Any],
+) -> str:
+    return "\n".join(
+        [
+            HISTORY_MARKER,
+            f"было: {proposal.current_value}",
+            f"стало: {proposal.proposed_value}",
+            f"дата совещания: {meeting['meeting_date']}",
+            f"совещание: {meeting['meeting_id']} ({meeting['meeting_kind']})",
+            f"основание: {proposal.quote}",
+            "подтверждение: руководитель подтвердил изменение",
+            f"исполнение: локальный журнал, статус {evidence.get('status')}",
+        ]
+    )
+
+
+def merge_history_note(existing: str, entry: str) -> tuple[str, bool]:
+    current = existing or ""
+    markers = [
+        line.strip()
+        for line in entry.splitlines()
+        if line.strip().startswith(("было:", "стало:", "совещание:"))
+    ]
+    if markers and all(marker in current for marker in markers):
+        return current, False
+    if current.strip():
+        return current.rstrip() + "\n\n" + entry, True
+    return entry, True
+
+
+def _execution_evidence(
+    path: Path,
+    spreadsheet_id: str,
+    proposal: DueDateProposal,
+) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    for item in payload.get("events") or []:
+        if (
+            item.get("status") == "written"
+            and item.get("spreadsheet_id") == spreadsheet_id
+            and item.get("task_id") == proposal.task_id
+            and item.get("field") == proposal.field
+            and item.get("old_value") == proposal.current_value
+            and item.get("new_value") == proposal.proposed_value
+            and item.get("verified_value") == proposal.proposed_value
+            and item.get("written") is True
+        ):
+            return item
+    return None
+
+
+def _assignment_row(
+    client: SheetsGridClient,
+    spreadsheet_id: str,
+    sheet_name: str,
+    task_id: str,
+) -> dict[str, Any]:
+    formatted = client.get_values(spreadsheet_id, f"'{sheet_name}'", "FORMATTED_VALUE")
+    header_idx = None
+    headers: list[str] = []
+    for idx, row in enumerate(formatted):
+        normalized = [_normalize_header(str(cell)) for cell in row]
+        if "ID поручения" in normalized and "Срок" in normalized:
+            header_idx = idx
+            headers = normalized
+            break
+    if header_idx is None:
+        raise SheetsWriteError("header_not_found")
+    id_col = headers.index("ID поручения")
+    matches: list[int] = []
+    for row_idx, row in enumerate(formatted[header_idx + 1 :], start=header_idx + 1):
+        if _cell(row, id_col) == task_id:
+            matches.append(row_idx)
+    if len(matches) != 1:
+        raise SheetsWriteError("task_id_not_unique" if matches else "task_id_not_found")
+    row_idx = matches[0]
+    values = {
+        header: _cell(_row(formatted, row_idx), col)
+        for col, header in enumerate(headers)
+        if header
+    }
+    columns = {header: col + 1 for col, header in enumerate(headers) if header}
+    return {"row_number": row_idx + 1, "values": values, "columns": columns}
+
+
+def _parse_a1(range_a1: str) -> tuple[str, int, int]:
+    text = range_a1.strip()
+    if "!" not in text:
+        raise SheetsWriteError("range_invalid")
+    sheet_name, cell = text.split("!", 1)
+    sheet_name = sheet_name.strip().strip("'")
+    letters = "".join(ch for ch in cell if ch.isalpha())
+    digits = "".join(ch for ch in cell if ch.isdigit())
+    if not letters or not digits:
+        raise SheetsWriteError("range_invalid")
+    column = 0
+    for ch in letters.upper():
+        column = column * 26 + (ord(ch) - 64)
+    return sheet_name, int(digits), column
+
+
 def _journal_has_success(path: Path, spreadsheet_id: str, proposal: DueDateProposal) -> bool:
     if not path.is_file():
         return False
@@ -447,8 +835,15 @@ def _append_journal(path: Path, event: dict[str, Any]) -> None:
             "written",
             "verified_value",
             "already_applied",
+            "note_written",
+            "meeting_id",
+            "meeting_kind",
+            "cell",
         )
         if key in event
     }
+    for item in payload["events"]:
+        if item == safe:
+            return
     payload["events"].append(safe)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

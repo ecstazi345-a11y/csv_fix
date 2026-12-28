@@ -5,7 +5,9 @@ Does not create a second observability system. Does not write secrets or full tr
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -65,12 +67,34 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+_OBSERVABILITY_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+
 def _safe_id(value: str, fallback: str) -> str:
-    text = (value or "").strip() or fallback
-    cleaned = "".join(ch if ch.isalnum() or ch in "._:-" else "-" for ch in text)
-    if not cleaned[0].isalnum():
-        cleaned = f"id-{cleaned}"
-    return cleaned[:128]
+    """Identifier accepted by the observability contract.
+
+    Cyrillic and other letters outside ASCII are encoded. The check itself stays in force.
+    """
+    raw = (value or "").strip() or fallback
+    pieces: list[str] = []
+    for char in raw:
+        if char.isascii() and (char.isalnum() or char in "._:-"):
+            pieces.append(char)
+        else:
+            pieces.append(f"-u{ord(char):04x}-")
+    text = re.sub(r"-{2,}", "-", "".join(pieces)).strip("-")
+    if not text or not text[0].isalnum():
+        text = f"id-{text}" if text else "id"
+    if len(text) <= 128 and _OBSERVABILITY_ID_RE.fullmatch(text):
+        return text
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    prefix = "".join(char for char in text if char.isascii() and (char.isalnum() or char in "._:-"))[:80]
+    if not prefix or not prefix[0].isalnum():
+        prefix = "id"
+    shortened = f"{prefix}-{digest}"[:128]
+    if _OBSERVABILITY_ID_RE.fullmatch(shortened):
+        return shortened
+    return f"id-{digest}"[:128]
 
 
 def _bounded_detail(detail: dict[str, Any] | None) -> dict[str, Any]:
@@ -222,7 +246,7 @@ class MeetingObservability:
                 reason_code="MANAGER_CONFIRMATION_REQUIRED",
                 human_readable_reason=reason or "Предложение требует подтверждения руководителем.",
                 allowed_decisions=("CONFIRM", "REJECT"),
-                evidence_refs=(proposal_id,) if proposal_id else (),
+                evidence_refs=(_safe_id(proposal_id, "proposal"),) if proposal_id else (),
             )
         if operation in {"human_confirmed", "human_rejected"}:
             if not actor:

@@ -62,6 +62,8 @@ _OBJECTION_MARKERS = (
     "не согласна",
 )
 _TASK_ID_RE = re.compile(r"\b([A-Za-z]{2,}-\d{3}(?:\.\d{2})?)\b")
+_UTTERANCE_TIMESTAMP_RE = re.compile(r"^\d{2}:\d{2}:\d{2}$")
+_REJECTION_KEYS = ("part_id", "task_id", "field", "expected_type", "actual_type", "reason")
 _TRANSFER_TO_DATE_RE = re.compile(
     r"\bна\s+(\d{1,2}[./]\d{1,2}[./]\d{2,4})\b",
     re.IGNORECASE,
@@ -291,7 +293,28 @@ def _extract_owner_mention(block: list[TranscriptUtterance], known: set[str]) ->
     return ""
 
 
+def quote_is_explicit_decision(quote: str) -> bool:
+    """True only when the quote itself states a decision and does not retract it."""
+    if _no_decision(quote) or _objection_without_decision(quote):
+        return False
+    return _has_manager_decision(quote)
+
+
+def _explicit_decision_due(block: list[TranscriptUtterance]) -> str:
+    found = ""
+    for item in block:
+        if not quote_is_explicit_decision(item.text):
+            continue
+        due = _extract_transfer_target(item.text) or parse_spoken_or_numeric_date(item.text)
+        if due:
+            found = due
+    return found
+
+
 def _extract_due(block: list[TranscriptUtterance]) -> str:
+    decision_due = _explicit_decision_due(block)
+    if decision_due:
+        return decision_due
     blob = " ".join(item.text for item in block)
     if _no_decision(blob):
         return ""
@@ -395,6 +418,82 @@ def _change(
     )
 
 
+def _add_validation_rejection(
+    report: MeetingIntelligenceReport,
+    *,
+    part_id: str,
+    task_id: str,
+    field_name: str,
+    expected_type: str,
+    actual_type: str,
+    reason: str,
+) -> None:
+    item = {
+        "part_id": part_id,
+        "task_id": task_id,
+        "field": field_name,
+        "expected_type": expected_type,
+        "actual_type": actual_type,
+        "reason": reason,
+    }
+    key = tuple(item[name] for name in _REJECTION_KEYS)
+    seen = {tuple(existing.get(name, "") for name in _REJECTION_KEYS) for existing in report.validation_rejections}
+    if key in seen:
+        return
+    report.validation_rejections.append(item)
+
+
+def _quote_in_transcript(quote: str, transcript: str) -> bool:
+    if not quote:
+        return False
+    if quote in transcript:
+        return True
+    return normalize_text(quote) in normalize_text(transcript)
+
+
+def _quote_utterances(quote: str, utterances: list[TranscriptUtterance]) -> list[TranscriptUtterance]:
+    if not quote:
+        return []
+    normalized = normalize_text(quote)
+    return [
+        item
+        for item in utterances
+        if quote in item.text or (normalized and normalized in normalize_text(item.text))
+    ]
+
+
+def _resolve_evidence_timestamp(
+    raw_timestamp: object,
+    quote: str,
+    utterances: list[TranscriptUtterance],
+) -> tuple[str, str, dict[str, str] | None]:
+    """Accept only a timestamp of an utterance that contains the quote."""
+    matches = _quote_utterances(quote, utterances)
+    if raw_timestamp is None or (isinstance(raw_timestamp, str) and not raw_timestamp.strip()):
+        if len(matches) == 1:
+            return matches[0].timestamp, matches[0].speaker, None
+        return "", "", {
+            "expected_type": "utterance_timestamp",
+            "actual_type": "missing",
+            "reason": "evidence_timestamp_missing",
+        }
+    if not isinstance(raw_timestamp, str) or not _UTTERANCE_TIMESTAMP_RE.fullmatch(raw_timestamp.strip()):
+        return "", "", {
+            "expected_type": "utterance_timestamp",
+            "actual_type": type(raw_timestamp).__name__,
+            "reason": "timestamp_not_a_single_utterance",
+        }
+    timestamp = raw_timestamp.strip()
+    timed = [item for item in matches if item.timestamp == timestamp]
+    if not timed:
+        return "", "", {
+            "expected_type": "utterance_timestamp",
+            "actual_type": "str",
+            "reason": "timestamp_quote_mismatch",
+        }
+    return timestamp, timed[-1].speaker, None
+
+
 def _merge_llm_payload(
     payload: dict,
     tasks: list[AssignmentTask],
@@ -403,6 +502,18 @@ def _merge_llm_payload(
 ) -> None:
     known_ids = {task.task_id for task in tasks}
     transcript = transcript_plain_text(utterances)
+    for raw in payload.get("validation_rejections") or []:
+        if not isinstance(raw, dict):
+            continue
+        _add_validation_rejection(
+            report,
+            part_id=str(raw.get("part_id") or ""),
+            task_id=str(raw.get("task_id") or ""),
+            field_name=str(raw.get("field") or ""),
+            expected_type=str(raw.get("expected_type") or ""),
+            actual_type=str(raw.get("actual_type") or ""),
+            reason=str(raw.get("reason") or ""),
+        )
     for raw in payload.get("proposed_changes") or []:
         if not isinstance(raw, dict):
             continue
@@ -421,7 +532,16 @@ def _merge_llm_payload(
                 )
             )
             continue
-        if quote and quote not in transcript and normalize_text(quote) not in normalize_text(transcript):
+        if quote and not _quote_in_transcript(quote, transcript):
+            _add_validation_rejection(
+                report,
+                part_id=str(raw.get("_part_id") or ""),
+                task_id=task_id,
+                field_name=field,
+                expected_type="transcript_quote",
+                actual_type=type(raw.get("quote")).__name__,
+                reason="llm_quote_not_found_in_transcript",
+            )
             report.clarifications.append(
                 ClarificationItem(
                     reason="llm_quote_not_found_in_transcript",
@@ -475,6 +595,27 @@ def _merge_llm_payload(
                     )
                 )
                 continue
+        timestamp, speaker, rejection = _resolve_evidence_timestamp(raw.get("timestamp"), quote, utterances)
+        if rejection is not None:
+            _add_validation_rejection(
+                report,
+                part_id=str(raw.get("_part_id") or ""),
+                task_id=task_id,
+                field_name=field,
+                expected_type=rejection["expected_type"],
+                actual_type=rejection["actual_type"],
+                reason=rejection["reason"],
+            )
+            report.clarifications.append(
+                ClarificationItem(
+                    reason=rejection["reason"],
+                    quote=quote,
+                    timestamp=str(raw.get("timestamp") or ""),
+                    speaker="",
+                    candidate_task_ids=(task_id,),
+                )
+            )
+            continue
         already = {
             (item.task_id, item.field, item.proposed_value) for item in report.proposed_changes
         }
@@ -487,8 +628,8 @@ def _merge_llm_payload(
                 current_value=current,
                 proposed_value=proposed,
                 quote=quote,
-                timestamp=str(raw.get("timestamp") or ""),
-                speaker="",
+                timestamp=timestamp,
+                speaker=speaker,
                 requires_manager_confirmation=True,
             )
         )
@@ -508,16 +649,108 @@ def _merge_llm_payload(
                 )
             )
             continue
+        quote = str(raw.get("quote") or "").strip()
+        part_id = str(raw.get("_part_id") or "")
+        task_id = str(raw.get("task_id") or "")
+        if not quote or not _quote_in_transcript(quote, transcript):
+            _add_validation_rejection(
+                report,
+                part_id=part_id,
+                task_id=task_id,
+                field_name="new_assignment",
+                expected_type="transcript_quote",
+                actual_type="missing" if not quote else type(raw.get("quote")).__name__,
+                reason="evidence_quote_missing" if not quote else "llm_quote_not_found_in_transcript",
+            )
+            report.clarifications.append(
+                ClarificationItem(
+                    reason="evidence_quote_missing" if not quote else "llm_quote_not_found_in_transcript",
+                    quote=quote,
+                    timestamp=str(raw.get("timestamp") or ""),
+                    speaker="",
+                    candidate_task_ids=(task_id,) if task_id else (),
+                )
+            )
+            continue
+        timestamp, speaker, rejection = _resolve_evidence_timestamp(raw.get("timestamp"), quote, utterances)
+        if rejection is not None:
+            _add_validation_rejection(
+                report,
+                part_id=part_id,
+                task_id=task_id,
+                field_name="new_assignment",
+                expected_type=rejection["expected_type"],
+                actual_type=rejection["actual_type"],
+                reason=rejection["reason"],
+            )
+            report.clarifications.append(
+                ClarificationItem(
+                    reason=rejection["reason"],
+                    quote=quote,
+                    timestamp=str(raw.get("timestamp") or ""),
+                    speaker="",
+                    candidate_task_ids=(task_id,) if task_id else (),
+                )
+            )
+            continue
         report.new_assignments.append(
             NewAssignmentProposal(
                 assignment=assignment,
                 owner=str(raw.get("owner") or ""),
                 due_date=str(raw.get("due_date") or ""),
                 expected_result=str(raw.get("expected_result") or ""),
-                quote=str(raw.get("quote") or assignment),
-                timestamp=str(raw.get("timestamp") or ""),
-                speaker="",
+                quote=quote,
+                timestamp=timestamp,
+                speaker=speaker,
                 requires_manager_confirmation=True,
+            )
+        )
+    seen_clarifications = {
+        (item.reason, item.quote, item.timestamp) for item in report.clarifications
+    }
+    for raw in payload.get("clarifications") or []:
+        if not isinstance(raw, dict):
+            continue
+        quote = str(raw.get("quote") or "")
+        part_id = str(raw.get("_part_id") or "")
+        task_id = str(raw.get("task_id") or "")
+        if not quote and str(raw.get("clarification") or "").strip():
+            _add_validation_rejection(
+                report,
+                part_id=part_id,
+                task_id=task_id,
+                field_name="clarification",
+                expected_type="transcript_quote",
+                actual_type="missing",
+                reason="evidence_quote_missing",
+            )
+        if quote and not _quote_in_transcript(quote, transcript):
+            _add_validation_rejection(
+                report,
+                part_id=part_id,
+                task_id=task_id,
+                field_name="clarification",
+                expected_type="transcript_quote",
+                actual_type=type(raw.get("quote")).__name__,
+                reason="llm_quote_not_found_in_transcript",
+            )
+            continue
+        reason = str(raw.get("reason") or "needs_manager_review")[:120]
+        if not quote and str(raw.get("clarification") or "").strip():
+            reason = "evidence_quote_missing"
+        timestamp = str(raw.get("timestamp") or "")
+        key = (reason, quote, timestamp)
+        if key in seen_clarifications:
+            continue
+        seen_clarifications.add(key)
+        task_id = str(raw.get("task_id") or "")
+        report.clarifications.append(
+            ClarificationItem(
+                reason=reason,
+                quote=quote,
+                timestamp=timestamp,
+                speaker="",
+                candidate_task_ids=(task_id,) if task_id else (),
             )
         )
 
@@ -533,6 +766,75 @@ def _is_duplicate(assignment: str, tasks: list[AssignmentTask]) -> bool:
     return False
 
 
+def _collapse_proposed_changes(report: MeetingIntelligenceReport) -> None:
+    """Keep the latest explicit decision when the same task field was discussed more than once."""
+    groups: dict[tuple[str, str], list[ProposedChange]] = {}
+    order: list[tuple[str, str]] = []
+    for item in report.proposed_changes:
+        key = (item.task_id, item.field)
+        if key not in groups:
+            order.append(key)
+            groups[key] = []
+        groups[key].append(item)
+    kept: list[ProposedChange] = []
+    for key in order:
+        unique: list[ProposedChange] = []
+        seen: set[tuple[str, str, str, str, str]] = set()
+        for item in groups[key]:
+            ident = (item.task_id, item.field, item.proposed_value, item.timestamp, item.quote)
+            if ident in seen:
+                continue
+            seen.add(ident)
+            unique.append(item)
+        decisions = [item for item in unique if quote_is_explicit_decision(item.quote)]
+        if not decisions:
+            value_seen: set[tuple[str, str, str]] = set()
+            for item in unique:
+                value_key = (item.task_id, item.field, item.proposed_value)
+                if value_key in value_seen:
+                    continue
+                value_seen.add(value_key)
+                kept.append(item)
+            continue
+        ranked = sorted(decisions, key=lambda item: item.timestamp or "")
+        chosen = ranked[-1]
+        if (
+            len(ranked) >= 2
+            and chosen.timestamp
+            and ranked[-2].timestamp == chosen.timestamp
+            and ranked[-2].proposed_value != chosen.proposed_value
+        ):
+            report.clarifications.append(
+                ClarificationItem(
+                    reason="conflicting_decisions_need_review",
+                    quote=chosen.quote,
+                    timestamp=chosen.timestamp,
+                    speaker=chosen.speaker,
+                    candidate_task_ids=(chosen.task_id,),
+                )
+            )
+            continue
+        kept.append(chosen)
+        for item in unique:
+            if item.proposed_value == chosen.proposed_value:
+                continue
+            reason = (
+                "earlier_position_replaced_by_later_decision"
+                if quote_is_explicit_decision(item.quote)
+                else "intermediate_proposal_not_a_decision"
+            )
+            report.clarifications.append(
+                ClarificationItem(
+                    reason=reason,
+                    quote=item.quote,
+                    timestamp=item.timestamp,
+                    speaker=item.speaker,
+                    candidate_task_ids=(item.task_id,),
+                )
+            )
+    report.proposed_changes = kept
+
+
 def _finalize(report: MeetingIntelligenceReport, tasks: list[AssignmentTask]) -> None:
     seen: set[str] = set()
     unique_ids: list[str] = []
@@ -541,15 +843,16 @@ def _finalize(report: MeetingIntelligenceReport, tasks: list[AssignmentTask]) ->
             unique_ids.append(task_id)
             seen.add(task_id)
     report.discussed_task_ids = unique_ids
-    unique_changes: list[ProposedChange] = []
-    seen_changes: set[tuple[str, str, str]] = set()
-    for item in report.proposed_changes:
-        key = (item.task_id, item.field, item.proposed_value)
-        if key in seen_changes:
+    _collapse_proposed_changes(report)
+    unique_clarifications: list[ClarificationItem] = []
+    seen_clarifications: set[tuple[str, str, str]] = set()
+    for item in report.clarifications:
+        key = (item.reason, item.quote, item.timestamp)
+        if key in seen_clarifications:
             continue
-        seen_changes.add(key)
-        unique_changes.append(item)
-    report.proposed_changes = unique_changes
+        seen_clarifications.add(key)
+        unique_clarifications.append(item)
+    report.clarifications = unique_clarifications
     changed_ids = {item.task_id for item in report.proposed_changes}
     report.discussed_unchanged = [
         item for item in report.discussed_unchanged if item.task_id not in changed_ids

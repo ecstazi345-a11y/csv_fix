@@ -23,6 +23,9 @@ from agents.meeting_agent.intelligence_yandex import (
     YandexTransportError,
     format_yandex_diagnostic,
     load_meeting_standard,
+    public_model_label,
+    request_size_facts,
+    yandex_failure_facts,
     yandex_meeting_available,
 )
 
@@ -319,6 +322,56 @@ class IntelligenceCliTests(unittest.TestCase):
         self.assertNotIn("folderfolderfolder12", text)
         self.assertNotIn("llm.example.test", text)
         self.assertNotIn("gpt://", text)
+
+    def test_http_400_diagnostic_keeps_provider_reason_and_request_facts(self) -> None:
+        reason = "provider rejected the request for a reason that must remain visible " * 4
+        body_message = (
+            "Error in session internal_id=a0ff1175-a73e81b3-d62a1851-d2f2a8d0"
+            "&request_id=575f666a-8e92-4483-b1b3-35b60dd840d9"
+            "&client_request_id=undefined: "
+            + reason
+        )
+
+        class BadRequestError(Exception):
+            status_code = 400
+            code = "3"
+            request_id = ""
+            body = {"error": {"message": body_message + " AQVN1234567890SECRET", "grpcCode": 3}}
+            message = "Error code: 400 - " + body_message
+
+        error = BadRequestError()
+        facts = yandex_failure_facts(
+            error,
+            elapsed_ms=2231,
+            model="gpt://folderfolderfolder12/yandexgpt/latest",
+            sizes=request_size_facts(transcript="x" * 1000, registry_compact=[{"task_id": "SAB-001.01"}]),
+        )
+        error.meeting_agent_facts = facts
+        with patch.dict(
+            "os.environ",
+            {
+                "YANDEX_API_KEY": "AQVN1234567890SECRET",
+                "YANDEX_FOLDER_ID": "folderfolderfolder12",
+                "YANDEX_BASE_URL": "https://llm.example.test/v1",
+                "YANDEX_MODEL_URI": "gpt://folderfolderfolder12/yandexgpt/latest",
+            },
+            clear=False,
+        ):
+            lines = format_yandex_diagnostic(error, 2231)
+        text = "\n".join(lines)
+        self.assertGreater(len(str(facts["provider_message"])), 180)
+        self.assertIn(reason.strip(), text)
+        self.assertIn("575f666a-8e92-4483-b1b3-35b60dd840d9", text)
+        self.assertIn("a0ff1175-a73e81b3-d62a1851-d2f2a8d0", text)
+        self.assertEqual(facts["http_status"], 400)
+        self.assertEqual(facts["error_code"], "3")
+        self.assertEqual(facts["model_label"], "yandexgpt/latest")
+        self.assertGreater(int(facts["request_chars"]), 1000)
+        self.assertNotIn("AQVN1234567890SECRET", text)
+        self.assertNotIn("folderfolderfolder12", text)
+        self.assertNotIn("gpt://", text)
+        self.assertNotIn("llm.example.test", text)
+        self.assertEqual(public_model_label("gpt://folderfolderfolder12/yandexgpt/latest"), "yandexgpt/latest")
 
     def test_require_llm_blocks_hidden_deterministic_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

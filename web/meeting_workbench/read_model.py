@@ -12,6 +12,7 @@ from typing import Any
 
 from agents.meeting_agent.decision_gate import AUTH_UNAVAILABLE, decision_for, proposal_id
 from agents.meeting_agent.observability import MeetingObservability
+from agents.meeting_agent.runtime_store import latest_snapshot_path, list_latest_reports
 from agents.meeting_agent.sheets_write_config import TEST_SPREADSHEET_ID, WORKING_SPREADSHEET_ID
 
 MISSING = "не сохранено"
@@ -28,7 +29,6 @@ def load_workspace(runtime_dir: Path, selected_id: str = "") -> dict[str, Any]:
     runtime_dir = Path(runtime_dir)
     meetings = _load_meetings(runtime_dir)
     journal_events = _load_journal(runtime_dir)
-    registry = _load_registry(runtime_dir)
     ingestion = _load_ingestion(runtime_dir)
     ingested_ids = {event["meeting_id"] for event in ingestion if event.get("meeting_id")}
     for meeting in meetings:
@@ -36,6 +36,7 @@ def load_workspace(runtime_dir: Path, selected_id: str = "") -> dict[str, Any]:
             meeting["processing_state"] = f"{meeting['processing_state']}; расшифровка сохранена"
     selected = _select_meeting(meetings, selected_id)
     if selected is not None:
+        registry = _load_registry(runtime_dir, selected)
         selected["events"] = _events_for_meeting(selected, journal_events, ingestion)
         selected["observability_events"] = _observability_events(runtime_dir, selected["meeting_id"])
         selected["processing_state"] = _processing_state_for(selected)
@@ -56,41 +57,91 @@ def load_workspace(runtime_dir: Path, selected_id: str = "") -> dict[str, Any]:
     }
 
 
+def _meeting_from_payload(payload: dict[str, Any], source_file: str) -> dict[str, Any]:
+    meeting_id = str(payload.get("meeting_id"))
+    kind = "test" if meeting_id in TEST_MEETING_IDS or meeting_id.endswith("-test") else "real"
+    meeting_date = str(payload.get("meeting_date") or MISSING)
+    return {
+        "meeting_id": meeting_id,
+        "meeting_date": meeting_date,
+        "meeting_date_label": _date_label(meeting_date),
+        "kind": kind,
+        "kind_label": "тестовое совещание" if kind == "test" else "реальное совещание",
+        "analysis_mode": str(payload.get("analysis_mode") or MISSING),
+        "yandex_used": payload.get("yandex_used"),
+        "report_google_sheets_write": payload.get("google_sheets_write"),
+        "requires_manager_confirmation": payload.get("requires_manager_confirmation"),
+        "discussed_task_ids": list(payload.get("discussed_task_ids") or []),
+        "changes": [_change(item) for item in payload.get("proposed_changes") or [] if isinstance(item, dict)],
+        "new_assignments": [item for item in payload.get("new_assignments") or [] if isinstance(item, dict)],
+        "clarifications": [item for item in payload.get("clarifications") or [] if isinstance(item, dict)],
+        "unchanged": [_unchanged(item) for item in payload.get("discussed_unchanged") or [] if isinstance(item, dict)],
+        "notes": [str(item) for item in payload.get("notes") or []],
+        "source_file": source_file,
+        "run_id": str(payload.get("run_id") or ""),
+        "processing_state": _processing_state(payload),
+    }
+
+
 def _load_meetings(runtime_dir: Path) -> list[dict[str, Any]]:
-    meetings: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
     intelligence_dir = runtime_dir / "intelligence"
-    if not intelligence_dir.is_dir():
-        return meetings
-    for path in sorted(intelligence_dir.glob("*.json")):
-        payload = _read_json(path)
-        if not isinstance(payload, dict) or not payload.get("meeting_id"):
+    if intelligence_dir.is_dir():
+        for path in sorted(intelligence_dir.glob("*.json")):
+            payload = _read_json(path)
+            if not isinstance(payload, dict) or not payload.get("meeting_id"):
+                continue
+            meeting_id = str(payload.get("meeting_id"))
+            if meeting_id not in by_id:
+                by_id[meeting_id] = _meeting_from_payload(payload, path.name)
+        for path, payload in list_latest_reports(runtime_dir):
+            meeting_id = str(payload.get("meeting_id"))
+            relative = str(path.relative_to(intelligence_dir)).replace("\\", "/")
+            by_id[meeting_id] = _meeting_from_payload(payload, relative)
+    for meeting_id, meeting_date in _ingested_meetings(runtime_dir):
+        if meeting_id in by_id:
             continue
-        meeting_id = str(payload.get("meeting_id"))
-        kind = "test" if meeting_id in TEST_MEETING_IDS or meeting_id.endswith("-test") else "real"
-        meeting_date = str(payload.get("meeting_date") or MISSING)
-        meetings.append(
-            {
-                "meeting_id": meeting_id,
-                "meeting_date": meeting_date,
-                "meeting_date_label": _date_label(meeting_date),
-                "kind": kind,
-                "kind_label": "тестовое совещание" if kind == "test" else "реальное совещание",
-                "analysis_mode": str(payload.get("analysis_mode") or MISSING),
-                "yandex_used": payload.get("yandex_used"),
-                "report_google_sheets_write": payload.get("google_sheets_write"),
-                "requires_manager_confirmation": payload.get("requires_manager_confirmation"),
-                "discussed_task_ids": list(payload.get("discussed_task_ids") or []),
-                "changes": [_change(item) for item in payload.get("proposed_changes") or [] if isinstance(item, dict)],
-                "new_assignments": [item for item in payload.get("new_assignments") or [] if isinstance(item, dict)],
-                "clarifications": [item for item in payload.get("clarifications") or [] if isinstance(item, dict)],
-                "unchanged": [_unchanged(item) for item in payload.get("discussed_unchanged") or [] if isinstance(item, dict)],
-                "notes": [str(item) for item in payload.get("notes") or []],
-                "source_file": path.name,
-                "processing_state": _processing_state(payload),
-            }
-        )
+        by_id[meeting_id] = {
+            "meeting_id": meeting_id,
+            "meeting_date": meeting_date or MISSING,
+            "meeting_date_label": _date_label(meeting_date or MISSING),
+            "kind": "test" if meeting_id in TEST_MEETING_IDS or meeting_id.endswith("-test") else "real",
+            "kind_label": "тестовое совещание" if meeting_id in TEST_MEETING_IDS or meeting_id.endswith("-test") else "реальное совещание",
+            "analysis_mode": MISSING,
+            "yandex_used": None,
+            "report_google_sheets_write": None,
+            "requires_manager_confirmation": None,
+            "discussed_task_ids": [],
+            "changes": [],
+            "new_assignments": [],
+            "clarifications": [],
+            "unchanged": [],
+            "notes": [],
+            "source_file": "",
+            "run_id": "",
+            "processing_state": "расшифровка сохранена, отчёт анализа не сохранён",
+        }
+    meetings = list(by_id.values())
     meetings.sort(key=lambda item: (item["kind"] != "real", item["meeting_date"], item["meeting_id"]))
     return meetings
+
+
+def _ingested_meetings(runtime_dir: Path) -> list[tuple[str, str]]:
+    found: dict[str, str] = {}
+    payload = _read_json(runtime_dir / "processed_registry.json")
+    if isinstance(payload, dict):
+        for item in payload.get("items") or []:
+            if isinstance(item, dict) and item.get("meeting_id"):
+                found[str(item["meeting_id"])] = ""
+    transcripts = runtime_dir / "transcripts"
+    if transcripts.is_dir():
+        for path in transcripts.glob("*.txt"):
+            parts = path.stem.split("_")
+            if len(parts) >= 2 and parts[0]:
+                found.setdefault(parts[0], parts[1] if parts[1] != "unknown-date" else "")
+                if not found[parts[0]] and parts[1] != "unknown-date":
+                    found[parts[0]] = parts[1]
+    return sorted(found.items())
 
 
 def _change(item: dict[str, Any]) -> dict[str, Any]:
@@ -291,8 +342,13 @@ def _events_for_meeting(
     return selected
 
 
-def _load_registry(runtime_dir: Path) -> dict[str, dict[str, Any]]:
-    payload = _read_json(runtime_dir / "sheets" / "assignment_registry.json")
+def _load_registry(runtime_dir: Path, meeting: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    payload = None
+    if meeting and meeting.get("meeting_id"):
+        snapshot = latest_snapshot_path(str(meeting["meeting_id"]), runtime_dir)
+        payload = _read_json(snapshot)
+    if not isinstance(payload, dict):
+        payload = _read_json(runtime_dir / "sheets" / "assignment_registry.json")
     if not isinstance(payload, dict):
         return {}
     tasks = {}

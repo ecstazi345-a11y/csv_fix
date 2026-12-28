@@ -9,10 +9,15 @@ import time
 from pathlib import Path
 
 from agents.meeting_agent.config import (
-    DEFAULT_RUNTIME_DIR,
-    DEFAULT_TRANSCRIPTS_DIR,
     LIVE_CHECK_MEETING_DATE,
     LIVE_CHECK_MEETING_ID,
+    runtime_root,
+)
+from agents.meeting_agent.runtime_store import (
+    find_transcript,
+    save_failed_run,
+    save_run_inputs,
+    save_successful_run,
 )
 from agents.meeting_agent.decision_gate import proposal_id
 from agents.meeting_agent.intelligence import analyze_meeting, compact_registry
@@ -27,7 +32,7 @@ from agents.meeting_agent.sheets_config import DEFAULT_SHEETS_SNAPSHOT_PATH
 from agents.meeting_agent.sheets_contracts import AssignmentTask
 from agents.meeting_agent.sheets_reader import SheetsReadError, read_assignment_registry
 
-DEFAULT_REPORT_PATH = DEFAULT_RUNTIME_DIR / "intelligence" / "meeting_proposals.json"
+DEFAULT_REPORT_PATH = ""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -46,7 +51,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Локальный JSON реестра. Если пусто, читается Google Sheets.",
     )
-    parser.add_argument("--report-path", default=str(DEFAULT_REPORT_PATH))
+    parser.add_argument(
+        "--report-path",
+        default="",
+        help="Явный путь JSON. Если пусто, отчёт сохраняется по meeting_id и run_id.",
+    )
     parser.add_argument(
         "--no-yandex",
         action="store_true",
@@ -146,9 +155,12 @@ def main(argv: list[str] | None = None) -> int:
         yandex_used=yandex_used,
     )
     report.notes.extend(notes)
-    path = Path(args.report_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    explicit_report = bool(args.report_path)
+    path = Path(args.report_path) if explicit_report else None
+    run_id = ""
+    if explicit_report:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
     observed.append(
         {
             "operation": "validation",
@@ -185,16 +197,56 @@ def main(argv: list[str] | None = None) -> int:
                 "reason": "manager_confirmation_required",
             }
         )
+    failed = bool(args.require_llm and not yandex_used)
     try:
-        record_cli_run(
+        run_id = record_cli_run(
             meeting_id=args.meeting_id,
             operation="intelligence",
             events=observed,
-            failed=bool(args.require_llm and not yandex_used),
+            failed=failed,
             reason="" if yandex_used or args.no_yandex else "yandex_not_used",
         )
     except Exception as exc:
         print(f"Наблюдаемость не сохранена: {type(exc).__name__}", file=sys.stderr)
+        run_id = run_id or f"local-{args.meeting_id}"
+    if not explicit_report:
+        runtime = runtime_root()
+        snapshot_payload = None
+        if args.registry_snapshot:
+            snapshot_payload = json.loads(Path(args.registry_snapshot).read_text(encoding="utf-8"))
+        save_run_inputs(
+            meeting_id=args.meeting_id,
+            run_id=run_id,
+            transcript_path=transcript_path,
+            registry_snapshot=snapshot_payload,
+            runtime_dir=runtime,
+        )
+        if failed:
+            save_failed_run(
+                meeting_id=args.meeting_id,
+                run_id=run_id,
+                reason="yandex_required",
+                runtime_dir=runtime,
+            )
+            path = runtime / "intelligence" / "meetings" / args.meeting_id / "runs" / run_id / "status.json"
+        else:
+            path = save_successful_run(
+                meeting_id=args.meeting_id,
+                run_id=run_id,
+                report=report.to_dict(),
+                validation={
+                    "meeting_id": args.meeting_id,
+                    "run_id": run_id,
+                    "analysis_mode": report.analysis_mode,
+                    "yandex_used": yandex_used,
+                    "proposed_change_count": len(report.proposed_changes),
+                    "clarification_count": len(report.clarifications),
+                    "requires_manager_confirmation": True,
+                    "sheets_changed": False,
+                },
+                registry_snapshot=snapshot_payload,
+                runtime_dir=runtime,
+            )
     if args.require_llm and not yandex_used:
         for line in diagnostic_lines:
             print(line)
@@ -211,8 +263,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _default_transcript(meeting_id: str, meeting_date: str) -> Path | None:
-    matches = sorted(DEFAULT_TRANSCRIPTS_DIR.glob(f"{meeting_id}_{meeting_date}_*.txt"))
-    return matches[0] if matches else None
+    transcripts_dir = runtime_root() / "transcripts"
+    return find_transcript(transcripts_dir, meeting_id, meeting_date)
 
 
 def _load_tasks(snapshot_path: str) -> list[AssignmentTask]:
@@ -222,6 +274,9 @@ def _load_tasks(snapshot_path: str) -> list[AssignmentTask]:
         snapshot = read_assignment_registry()
         return list(snapshot.tasks)
     except SheetsReadError:
+        snapshot_path = runtime_root() / "sheets" / "assignment_registry.json"
+        if snapshot_path.is_file():
+            return _tasks_from_snapshot(snapshot_path)
         if DEFAULT_SHEETS_SNAPSHOT_PATH.is_file():
             return _tasks_from_snapshot(DEFAULT_SHEETS_SNAPSHOT_PATH)
         raise

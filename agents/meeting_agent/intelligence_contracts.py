@@ -87,6 +87,7 @@ class MeetingIntelligenceReport:
     clarifications: list[ClarificationItem] = field(default_factory=list)
     discussed_unchanged: list[DiscussedUnchanged] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    validation_rejections: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -109,4 +110,5 @@ class MeetingIntelligenceReport:
             ],
             "discussed_unchanged": [item.__dict__ for item in self.discussed_unchanged],
             "notes": list(self.notes),
+            "validation_rejections": [dict(item) for item in self.validation_rejections],
         }

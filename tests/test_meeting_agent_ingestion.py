@@ -339,9 +339,13 @@ class MeetingAgentCliTests(unittest.TestCase):
         self.assertNotRegex(help_text, r"(^|\s)--password(\s|$)")
         ingest_help = parser._subparsers._group_actions[0].choices["ingest"].format_help()
         live_help = parser._subparsers._group_actions[0].choices["live-check"].format_help()
+        process_help = parser._subparsers._group_actions[0].choices["process"].format_help()
         self.assertNotRegex(ingest_help, r"(^|\s)--password(\s|$)")
+        self.assertNotRegex(process_help, r"(^|\s)--password(\s|$)")
         self.assertIn("--gui-password", ingest_help)
         self.assertIn("--gui-password", live_help)
+        self.assertIn("--gui-password", process_help)
+        self.assertIn("--meeting-id", process_help)
 
     def test_live_check_uses_getpass_and_does_not_print_secret(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -102,7 +102,7 @@ def _find_change(context: dict, proposal_key: str) -> dict | None:
 
 def _runtime_paths(runtime_dir: Path, source_file: str) -> dict[str, Path]:
     return {
-        "proposal_path": runtime_dir / "intelligence" / source_file,
+        "proposal_path": runtime_dir / "intelligence" / source_file if source_file else runtime_dir / "intelligence" / "missing.json",
         "journal_path": runtime_dir / "sheets_write" / "journal.json",
         "decisions_path": runtime_dir / "decisions.json",
     }

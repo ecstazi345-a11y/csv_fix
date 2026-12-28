@@ -88,6 +88,42 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Запросить пароль в окне Windows со звёздочками и вставкой из буфера.",
     )
+
+    process = sub.add_parser(
+        "process",
+        help="Обработать одно совещание: расшифровка, реестр, анализ, сохранение предложения.",
+    )
+    process.add_argument("--meeting-id", required=True, help="Номер совещания.")
+    process.add_argument("--meeting-date", default=None, help="Дата совещания YYYY-MM-DD.")
+    process.add_argument("--host", default=DEFAULT_MAILBOX.host)
+    process.add_argument("--port", type=int, default=DEFAULT_MAILBOX.port)
+    process.add_argument("--username", default=DEFAULT_MAILBOX.username)
+    process.add_argument("--folder", default=DEFAULT_MAILBOX.folder)
+    process.add_argument("--runtime-dir", default="", help="Каталог runtime Meeting Agent.")
+    process.add_argument("--registry-snapshot", default="", help="Локальный JSON реестра для проверки.")
+    process.add_argument(
+        "--skip-ingest",
+        action="store_true",
+        help="Не читать почту, использовать уже сохранённую расшифровку.",
+    )
+    process.add_argument(
+        "--no-yandex",
+        action="store_true",
+        help="Не вызывать YandexGPT. Для контрольной обработки реального совещания не использовать.",
+    )
+    process.add_argument(
+        "--gui-password",
+        action="store_true",
+        help="Запросить пароль в окне Windows со звёздочками и вставкой из буфера.",
+    )
+
+    revalidate = sub.add_parser(
+        "revalidate",
+        help="Повторно объединить сохранённые части совещания без нового запроса к YandexGPT.",
+    )
+    revalidate.add_argument("--meeting-id", required=True, help="Номер совещания.")
+    revalidate.add_argument("--run-id", required=True, help="Исходный run_id с сохранёнными частями.")
+    revalidate.add_argument("--runtime-dir", default="", help="Каталог runtime Meeting Agent.")
     return parser
 
 
@@ -98,6 +134,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_live_check(args)
     if args.command == "ingest":
         return _run_ingest(args)
+    if args.command == "process":
+        return _run_process(args)
+    if args.command == "revalidate":
+        return _run_revalidate(args)
     parser.error("unknown command")
     return 2
 
@@ -213,6 +253,71 @@ def _run_ingest(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 3
+    return 0
+
+
+def _run_process(args: argparse.Namespace) -> int:
+    from agents.meeting_agent.process import fail_print, process_meeting, render_process_result
+
+    password = ""
+    if not args.skip_ingest:
+        password = _read_password(use_gui=bool(getattr(args, "gui_password", False)))
+        if not password:
+            print("Пароль не введён. Остановка.", file=sys.stderr)
+            return 2
+    runtime_dir = Path(args.runtime_dir) if args.runtime_dir else None
+    try:
+        result = process_meeting(
+            meeting_id=args.meeting_id,
+            meeting_date=args.meeting_date or "",
+            password=password,
+            runtime_dir=runtime_dir,
+            registry_snapshot=args.registry_snapshot,
+            skip_ingest=bool(args.skip_ingest),
+            no_yandex=bool(args.no_yandex),
+            require_llm=not bool(args.no_yandex),
+            host=args.host,
+            port=args.port,
+            username=args.username,
+            folder=args.folder,
+        )
+    except Exception as exc:
+        fail_print(public_error(exc, password))
+        return 1
+    finally:
+        password = ""
+    print(render_process_result(result))
+    if result.get("status") != "success":
+        fail_print("Обработка не завершена успешно.")
+        return 1
+    return 0
+
+
+def _run_revalidate(args: argparse.Namespace) -> int:
+    from agents.meeting_agent.process import fail_print, render_process_result, revalidate_saved_run
+
+    runtime_dir = Path(args.runtime_dir) if args.runtime_dir else None
+    try:
+        result = revalidate_saved_run(
+            meeting_id=args.meeting_id,
+            source_run_id=args.run_id,
+            runtime_dir=runtime_dir,
+        )
+    except Exception as exc:
+        fail_print(public_error(exc, ""))
+        return 1
+    print(render_process_result(result))
+    if result.get("source_run_id"):
+        print(f"Исходный запуск: {result.get('source_run_id')}")
+    if result.get("status") != "success":
+        missing = result.get("missing") or []
+        incomplete = result.get("incomplete_parts") or []
+        if missing:
+            fail_print("Не хватает файлов: " + ", ".join(missing))
+        if incomplete:
+            fail_print("Неуспешные части: " + ", ".join(incomplete))
+        fail_print("Повторная проверка не завершена успешно.")
+        return 1
     return 0
 
 

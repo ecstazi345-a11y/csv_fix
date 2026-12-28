@@ -113,37 +113,164 @@ def probe_yandex_transport() -> dict[str, object]:
     return result
 
 
-def propose_with_yandex(*, transcript: str, registry_compact: list[dict[str, str]]) -> dict[str, Any]:
-    settings = yandex_configuration()
-    if settings is None:
+def public_model_label(model: str) -> str:
+    """Model family only. Folder id and URI scheme stay out of logs."""
+    text = str(model or "").strip()
+    parsed = urlparse(text)
+    path = (parsed.path or "").strip("/")
+    if parsed.scheme and path:
+        return path
+    if "/" in text and "://" not in text:
+        return text.split("/", 1)[1]
+    return "задана" if text else "не задана"
+
+
+def request_size_facts(*, transcript: str, registry_compact: list[dict[str, str]]) -> dict[str, int]:
+    system_text = load_meeting_standard()
+    registry_text = json.dumps(registry_compact, ensure_ascii=False)
+    user_text = json.dumps(
+        {"registry": registry_compact, "transcript": transcript},
+        ensure_ascii=False,
+    )
+    return {
+        "system_chars": len(system_text),
+        "registry_chars": len(registry_text),
+        "transcript_chars": len(transcript or ""),
+        "user_chars": len(user_text),
+        "request_chars": len(system_text) + len(user_text),
+    }
+
+
+def ensure_yandex_transport() -> None:
+    """One TLS preflight. Raises before any meeting text is sent."""
+    if yandex_configuration() is None:
         raise RuntimeError("yandex_not_configured")
     transport = probe_yandex_transport()
     if not transport.get("tls_ok"):
         raise YandexTransportError(transport)
+
+
+def completion_is_complete(*, content: str, finish_reason: str, completion_tokens: int | None) -> bool:
+    """max_tokens=1800 is enough only when the JSON object is finished.
+
+    A length stop, a full output budget, or truncated JSON is not a successful part.
+    """
+    reason = (finish_reason or "").strip().lower()
+    if reason in {"length", "max_tokens"}:
+        return False
+    if completion_tokens is not None and completion_tokens >= MAX_OUTPUT_TOKENS and reason not in {"", "stop"}:
+        return False
+    text = (content or "").strip()
+    if not text.endswith("}"):
+        return False
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(parsed, dict)
+
+
+def complete_with_yandex(
+    *,
+    transcript: str,
+    registry_compact: list[dict[str, str]],
+    probe: bool = True,
+) -> dict[str, Any]:
+    """Call YandexGPT and report whether the structured answer is complete.
+
+    Does not return a partial JSON object as a successful payload.
+    """
+    settings = yandex_configuration()
+    if settings is None:
+        raise RuntimeError("yandex_not_configured")
+    if probe:
+        ensure_yandex_transport()
     payload = {
         "registry": registry_compact,
         "transcript": transcript,
     }
-    response = yandex_client().chat.completions.create(
-        model=settings["model"],
-        temperature=TEMPERATURE,
-        max_tokens=MAX_OUTPUT_TOKENS,
-        messages=[
-            {"role": "system", "content": load_meeting_standard()},
-            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-        ],
-        response_format={"type": "json_object"},
+    sizes = request_size_facts(transcript=transcript, registry_compact=registry_compact)
+    started = time.perf_counter()
+    try:
+        response = yandex_client().chat.completions.create(
+            model=settings["model"],
+            temperature=TEMPERATURE,
+            max_tokens=MAX_OUTPUT_TOKENS,
+            messages=[
+                {"role": "system", "content": load_meeting_standard()},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            ],
+            response_format={"type": "json_object"},
+        )
+    except Exception as exc:
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        facts = yandex_failure_facts(
+            exc,
+            elapsed_ms=elapsed_ms,
+            model=settings["model"],
+            sizes=sizes,
+        )
+        try:
+            setattr(exc, "meeting_agent_facts", facts)
+        except Exception:
+            pass
+        raise
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    content, finish_reason, prompt_tokens, completion_tokens = _completion_fields(response)
+    complete = completion_is_complete(
+        content=content,
+        finish_reason=finish_reason,
+        completion_tokens=completion_tokens,
     )
+    parsed: dict[str, Any] | None = None
+    if complete:
+        data = json.loads(content)
+        parsed = data if isinstance(data, dict) else None
+        complete = parsed is not None
+    return {
+        "payload": parsed,
+        "complete": complete,
+        "finish_reason": finish_reason,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "elapsed_ms": elapsed_ms,
+        "request_chars": sizes["request_chars"],
+    }
+
+
+def propose_with_yandex(*, transcript: str, registry_compact: list[dict[str, str]]) -> dict[str, Any]:
+    result = complete_with_yandex(transcript=transcript, registry_compact=registry_compact, probe=True)
+    if not result.get("complete") or not isinstance(result.get("payload"), dict):
+        raise RuntimeError("response_truncated")
+    return result["payload"]
+
+
+def _completion_fields(response: object) -> tuple[str, str, int | None, int | None]:
     content = ""
+    finish_reason = ""
     choices = getattr(response, "choices", None) or ()
     if choices:
+        finish_reason = str(getattr(choices[0], "finish_reason", "") or "")
         message = getattr(choices[0], "message", None)
         raw = getattr(message, "content", None)
         content = raw if isinstance(raw, str) else ""
-    data = json.loads(content or "{}")
-    if not isinstance(data, dict):
-        raise RuntimeError("yandex_invalid_json")
-    return data
+    usage = getattr(response, "usage", None)
+    return (
+        content,
+        finish_reason,
+        _optional_int(getattr(usage, "prompt_tokens", None)),
+        _optional_int(getattr(usage, "completion_tokens", None)),
+    )
+
+
+def _optional_int(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
 
 
 def format_yandex_unconfigured() -> list[str]:
@@ -158,16 +285,53 @@ def format_yandex_unconfigured() -> list[str]:
     return lines
 
 
+def yandex_failure_facts(
+    exc: BaseException,
+    *,
+    elapsed_ms: int,
+    model: str = "",
+    sizes: dict[str, int] | None = None,
+) -> dict[str, object]:
+    """Safe provider facts. No key, folder id, URL, or prompt text."""
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else {}
+    message = _provider_message(exc, error)
+    request_ids = _request_ids(exc, message)
+    http_status = getattr(exc, "status_code", None)
+    if not isinstance(http_status, int):
+        http_status = error.get("httpCode") if isinstance(error.get("httpCode"), int) else None
+    error_code = str(getattr(exc, "code", None) or error.get("code") or error.get("grpcCode") or "")
+    facts: dict[str, object] = {
+        "error_type": type(exc).__name__,
+        "category": _failure_category(exc),
+        "http_status": http_status,
+        "error_code": _safe_message(error_code, limit=80),
+        "elapsed_ms": elapsed_ms,
+        "provider_message": _safe_message(message, limit=4000),
+        "request_id": request_ids.get("request_id", ""),
+        "internal_id": request_ids.get("internal_id", ""),
+        "client_request_id": request_ids.get("client_request_id", ""),
+        "temperature": TEMPERATURE,
+        "max_tokens": MAX_OUTPUT_TOKENS,
+        "model_label": public_model_label(model),
+    }
+    for key, value in (sizes or {}).items():
+        if isinstance(value, int):
+            facts[key] = value
+    return facts
+
+
 def format_yandex_diagnostic(exc: BaseException, elapsed_ms: int) -> list[str]:
     flags = yandex_config_flags()
     transport = getattr(exc, "diagnostic", None)
     if not isinstance(transport, dict):
         transport = {}
-    category = _failure_category(exc)
-    http_status = getattr(exc, "status_code", None)
-    if not isinstance(http_status, int):
-        http_status = None
-    message = _safe_message(_failure_message(exc))
+    facts = getattr(exc, "meeting_agent_facts", None)
+    if not isinstance(facts, dict):
+        facts = yandex_failure_facts(exc, elapsed_ms=elapsed_ms)
+    category = str(facts.get("category") or _failure_category(exc))
+    http_status = facts.get("http_status")
+    message = str(facts.get("provider_message") or "")
     lines = [
         "Диагностика YandexGPT:",
         f"  настроено: {'да' if yandex_meeting_available() else 'нет'}",
@@ -176,10 +340,21 @@ def format_yandex_diagnostic(exc: BaseException, elapsed_ms: int) -> list[str]:
         lines.append(f"  {name}: {'задан' if present else 'не задан'}")
     lines.extend(
         [
-            f"  тип ошибки: {type(exc).__name__}",
+            f"  тип ошибки: {facts.get('error_type') or type(exc).__name__}",
             f"  категория: {category}",
             f"  http_status: {http_status if http_status is not None else 'нет'}",
-            f"  длительность_мс: {elapsed_ms}",
+            f"  код ошибки: {facts.get('error_code') or 'нет'}",
+            f"  длительность_мс: {facts.get('elapsed_ms', elapsed_ms)}",
+            f"  модель: {facts.get('model_label') or 'не задана'}",
+            f"  temperature: {facts.get('temperature', TEMPERATURE)}",
+            f"  max_tokens: {facts.get('max_tokens', MAX_OUTPUT_TOKENS)}",
+            f"  request_id: {facts.get('request_id') or 'нет'}",
+            f"  internal_id: {facts.get('internal_id') or 'нет'}",
+            f"  client_request_id: {facts.get('client_request_id') or 'нет'}",
+            f"  символов запроса: {facts.get('request_chars', 'нет')}",
+            f"  символов расшифровки: {facts.get('transcript_chars', 'нет')}",
+            f"  символов реестра: {facts.get('registry_chars', 'нет')}",
+            f"  символов инструкции: {facts.get('system_chars', 'нет')}",
             f"  сообщение: {message}",
         ]
     )
@@ -246,13 +421,46 @@ def _failure_message(exc: BaseException) -> str:
     return detail or type(exc).__name__
 
 
-def _safe_message(value: object) -> str:
+def _provider_message(exc: BaseException, error: dict[str, object]) -> str:
+    for key in ("message", "error_message"):
+        value = error.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    message = getattr(exc, "message", None)
+    if isinstance(message, str) and message.strip():
+        return message
+    return _failure_message(exc)
+
+
+def _request_ids(exc: BaseException, message: str) -> dict[str, str]:
+    found = {
+        "request_id": str(getattr(exc, "request_id", None) or "").strip(),
+        "internal_id": "",
+        "client_request_id": "",
+    }
+    for name in ("request_id", "internal_id", "client_request_id"):
+        match = re.search(rf"{name}=([A-Za-z0-9_-]+)", message or "")
+        if match and not found[name]:
+            found[name] = match.group(1)
+    header_id = ""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        header_id = str(headers.get("x-request-id") or "").strip()
+    if header_id and not found["request_id"]:
+        found["request_id"] = header_id
+    return {key: _safe_message(value, limit=128) for key, value in found.items()}
+
+
+def _safe_message(value: object, limit: int = 4000) -> str:
     text = _SECRET_TEXT.sub("[redacted]", str(value or ""))
     for secret in _configured_secret_values():
-        if secret and secret in text:
+        if secret and len(secret) >= 6 and secret in text:
             text = text.replace(secret, "[redacted]")
     text = " ".join(text.split())
-    return text[:180]
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "…"
 
 
 def _configured_secret_values() -> tuple[str, ...]:

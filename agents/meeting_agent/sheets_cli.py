@@ -13,6 +13,7 @@ from agents.meeting_agent.sheets_config import (
     SPREADSHEET_ID,
     TASKS_SHEET_NAME,
 )
+from agents.meeting_agent.observability import record_cli_run
 from agents.meeting_agent.sheets_reader import SheetsReadError, read_assignment_registry
 
 
@@ -57,6 +58,16 @@ def main(argv: list[str] | None = None) -> int:
             relations_sheet=args.relations_sheet,
         )
     except SheetsReadError as exc:
+        try:
+            record_cli_run(
+                meeting_id="registry-read",
+                operation="registry_read",
+                events=[{"operation": "error", "title": "Чтение реестра не выполнено", "reason": str(exc)[:200]}],
+                failed=True,
+                reason=str(exc)[:200],
+            )
+        except Exception:
+            pass
         print(str(exc), file=sys.stderr)
         if "auth_required" in str(exc):
             print(
@@ -78,6 +89,21 @@ def main(argv: list[str] | None = None) -> int:
             encoding="utf-8",
         )
         payload["snapshot_path"] = str(path)
+    try:
+        record_cli_run(
+            meeting_id="registry-read",
+            operation="registry_read",
+            events=[
+                {
+                    "operation": "registry_read",
+                    "title": "Реестр поручений прочитан",
+                    "reason": "google_sheets_csv_get",
+                    "detail": {"task_count": len(snapshot.tasks)},
+                }
+            ],
+        )
+    except Exception as exc:
+        print(f"Наблюдаемость не сохранена: {type(exc).__name__}", file=sys.stderr)
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 

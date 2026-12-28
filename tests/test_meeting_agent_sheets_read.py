@@ -12,7 +12,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from agents.meeting_agent.sheets_cli import main
 from agents.meeting_agent.sheets_config import RELATIONS_SHEET_NAME, TASKS_SHEET_NAME
@@ -113,6 +113,16 @@ class SheetsTransportTests(unittest.TestCase):
 
 
 class SheetsRegistryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._obs = tempfile.TemporaryDirectory()
+        self.addCleanup(self._obs.cleanup)
+        self._obs_patch = patch.dict(
+            "os.environ",
+            {"MEETING_AGENT_OBSERVABILITY_PATH": str(Path(self._obs.name) / "observability.sqlite")},
+        )
+        self._obs_patch.start()
+        self.addCleanup(self._obs_patch.stop)
+
     def test_read_registry_from_injected_csv(self) -> None:
         def fetch(spreadsheet_id: str, sheet_name: str) -> str:
             self.assertEqual(spreadsheet_id, "sheet-id")

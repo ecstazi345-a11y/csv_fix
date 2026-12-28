@@ -323,6 +323,16 @@ class MeetingAgentImapSafetyTests(unittest.TestCase):
 
 
 class MeetingAgentCliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._obs = tempfile.TemporaryDirectory()
+        self.addCleanup(self._obs.cleanup)
+        self._obs_patch = patch.dict(
+            "os.environ",
+            {"MEETING_AGENT_OBSERVABILITY_PATH": str(Path(self._obs.name) / "observability.sqlite")},
+        )
+        self._obs_patch.start()
+        self.addCleanup(self._obs_patch.stop)
+
     def test_cli_has_no_password_argument(self) -> None:
         parser = build_parser()
         help_text = parser.format_help()

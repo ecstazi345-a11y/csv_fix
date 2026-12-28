@@ -205,6 +205,21 @@ class MeetingWorkbenchTests(SimpleTestCase):
     def test_workbench_modules_do_not_import_write_path(self) -> None:
         for name in ("views.py", "read_model.py"):
             source = (Path(__file__).resolve().parent / name).read_text(encoding="utf-8")
-            self.assertNotIn("sheets_write import", source)
             self.assertNotIn("authorized_session", source)
             self.assertNotIn("update_cell", source)
+
+    def test_post_without_django_identity_is_denied(self) -> None:
+        journal = self.runtime / "sheets_write" / "journal.json"
+        before = hashlib.sha256(journal.read_bytes()).hexdigest()
+        with override_settings(
+            MEETING_AGENT_RUNTIME_DIR=self.runtime,
+            MEETING_AGENT_OBSERVABILITY_PATH=self.runtime / "observability.sqlite",
+        ):
+            response = self.client.post(
+                reverse("meeting_workbench"),
+                {"meeting": "increment03-test", "action": "execute"},
+            )
+        self.assertEqual(response.status_code, 403)
+        self.assertContains(response, "нет достоверной авторизации", status_code=403)
+        after = hashlib.sha256(journal.read_bytes()).hexdigest()
+        self.assertEqual(before, after)

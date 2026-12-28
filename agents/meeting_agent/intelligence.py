@@ -52,6 +52,15 @@ _NO_DECISION_MARKERS = (
     "без решения",
     "возможный перенос",
 )
+_DECISION_MARKERS = (
+    "принимаю решение",
+    "утверждаю",
+)
+_OBJECTION_MARKERS = (
+    "возражаю",
+    "не согласен",
+    "не согласна",
+)
 _TASK_ID_RE = re.compile(r"\b([A-Za-z]{2,}-\d{3}(?:\.\d{2})?)\b")
 _TRANSFER_TO_DATE_RE = re.compile(
     r"\bна\s+(\d{1,2}[./]\d{1,2}[./]\d{2,4})\b",
@@ -174,6 +183,17 @@ def _analyze_block(
     due = _extract_due(block)
     status = _extract_status(blob)
     changes: list[ProposedChange] = []
+    if due and _objection_without_decision(blob):
+        report.clarifications.append(
+            ClarificationItem(
+                reason="due_date_disputed_needs_manager_confirmation",
+                quote=evidence.text,
+                timestamp=evidence.timestamp,
+                speaker=evidence.speaker,
+                candidate_task_ids=(best_task.task_id,),
+            )
+        )
+        due = ""
     if due and best_task.due_date and due != best_task.due_date and not _no_decision(blob):
         changes.append(_change(best_task, "due_date", best_task.due_date, due, _due_evidence(block, due, evidence)))
     elif due and not best_task.due_date and not _no_decision(blob):
@@ -299,6 +319,16 @@ def _no_decision(blob: str) -> bool:
     return any(marker in text for marker in _NO_DECISION_MARKERS)
 
 
+def _has_manager_decision(blob: str) -> bool:
+    text = normalize_text(blob)
+    return any(marker in text for marker in _DECISION_MARKERS)
+
+
+def _objection_without_decision(blob: str) -> bool:
+    text = normalize_text(blob)
+    return any(marker in text for marker in _OBJECTION_MARKERS) and not _has_manager_decision(blob)
+
+
 def _task_ids_in(text: str) -> set[str]:
     return {match.group(1).upper() for match in _TASK_ID_RE.finditer(text or "")}
 
@@ -308,12 +338,16 @@ def _due_evidence(
     due: str,
     fallback: TranscriptUtterance,
 ) -> TranscriptUtterance:
+    decision_match: TranscriptUtterance | None = None
+    date_match: TranscriptUtterance | None = None
     for item in block:
-        if due and due in item.text:
-            return item
-        if _extract_transfer_target(item.text) == due:
-            return item
-    return fallback
+        text = normalize_text(item.text)
+        has_date = bool(due and due in item.text) or _extract_transfer_target(item.text) == due
+        if has_date and any(marker in text for marker in _DECISION_MARKERS):
+            decision_match = item
+        elif has_date and date_match is None:
+            date_match = item
+    return decision_match or date_match or fallback
 
 
 def _extract_status(blob: str) -> str:

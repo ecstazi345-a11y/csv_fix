@@ -238,6 +238,16 @@ class IntelligenceMatchTests(unittest.TestCase):
 
 
 class IntelligenceCliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._obs = tempfile.TemporaryDirectory()
+        self.addCleanup(self._obs.cleanup)
+        self._obs_patch = patch.dict(
+            "os.environ",
+            {"MEETING_AGENT_OBSERVABILITY_PATH": str(Path(self._obs.name) / "observability.sqlite")},
+        )
+        self._obs_patch.start()
+        self.addCleanup(self._obs_patch.stop)
+
     def test_cli_writes_json_and_does_not_require_yandex(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

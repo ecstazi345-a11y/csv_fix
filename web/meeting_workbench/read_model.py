@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from agents.meeting_agent.decision_gate import AUTH_UNAVAILABLE, decision_for, proposal_id
+from agents.meeting_agent.observability import MeetingObservability
 from agents.meeting_agent.sheets_write_config import TEST_SPREADSHEET_ID, WORKING_SPREADSHEET_ID
 
 MISSING = "не сохранено"
@@ -35,10 +37,12 @@ def load_workspace(runtime_dir: Path, selected_id: str = "") -> dict[str, Any]:
     selected = _select_meeting(meetings, selected_id)
     if selected is not None:
         selected["events"] = _events_for_meeting(selected, journal_events, ingestion)
+        selected["observability_events"] = _observability_events(runtime_dir, selected["meeting_id"])
         selected["processing_state"] = _processing_state_for(selected)
         selected["contradictions"] = _contradictions(selected, registry)
         selected["execution"] = _execution_state(selected)
         selected["missing_trace_fields"] = _missing_trace_fields(selected["events"])
+        _classify_changes(selected, runtime_dir)
     return {
         "meetings": meetings,
         "selected": selected,
@@ -46,6 +50,9 @@ def load_workspace(runtime_dir: Path, selected_id: str = "") -> dict[str, Any]:
         "runtime_present": runtime_dir.is_dir(),
         "google_sheets_write": False,
         "read_only": True,
+        "auth_available": False,
+        "write_from_ui_allowed": False,
+        "auth_notice": AUTH_UNAVAILABLE,
     }
 
 
@@ -98,6 +105,8 @@ def _change(item: dict[str, Any]) -> dict[str, Any]:
         "requires_manager_confirmation": bool(item.get("requires_manager_confirmation", True)),
         "owner": "",
         "owner_source": "",
+        "proposal_id": "",
+        "decision_state": "proposed",
     }
 
 
@@ -383,6 +392,52 @@ def _missing_trace_fields(events: list[dict[str, Any]]) -> list[str]:
         if journal_events and all(event.get(key) in {"", MISSING, None} for event in journal_events):
             missing.append(label)
     return missing
+
+
+def _observability_events(runtime_dir: Path, meeting_id: str) -> list[dict[str, Any]]:
+    db_path = runtime_dir / "observability.sqlite"
+    if not db_path.is_file():
+        return []
+    recorder = MeetingObservability(db_path)
+    try:
+        return recorder.events_for_meeting(meeting_id)
+    finally:
+        recorder.close()
+
+
+def _classify_changes(meeting: dict[str, Any], runtime_dir: Path) -> None:
+    executed_ids = {
+        event.get("task_id")
+        for event in meeting.get("events") or []
+        if event.get("status") == "written"
+    }
+    proposed: list[dict[str, Any]] = []
+    confirmed: list[dict[str, Any]] = []
+    executed: list[dict[str, Any]] = []
+    decisions_path = runtime_dir / "decisions.json"
+    for change in meeting.get("changes") or []:
+        change["proposal_id"] = proposal_id(
+            meeting["meeting_id"],
+            change["task_id"],
+            change["field"],
+            change["proposed_value"],
+        )
+        decision = decision_for(change["proposal_id"], decisions_path)
+        if change["task_id"] in executed_ids:
+            change["decision_state"] = "executed"
+            executed.append(change)
+        elif decision and decision.get("status") == "confirmed":
+            change["decision_state"] = "confirmed"
+            confirmed.append(change)
+        elif decision and decision.get("status") == "rejected":
+            change["decision_state"] = "rejected"
+            proposed.append(change)
+        else:
+            change["decision_state"] = "proposed"
+            proposed.append(change)
+    meeting["proposed_changes"] = proposed
+    meeting["confirmed_changes"] = confirmed
+    meeting["executed_changes"] = executed
 
 
 def _logging_gaps(journal_events: list[dict[str, Any]]) -> list[str]:

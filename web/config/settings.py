@@ -104,6 +104,12 @@ PSAA_OBSERVABILITY_DB_PATH = os.getenv(
 MEETING_AGENT_RUNTIME_DIR = Path(
     os.getenv("MEETING_AGENT_RUNTIME_DIR", str(REPO_ROOT / ".runtime" / "meeting_agent"))
 )
+MEETING_AGENT_OBSERVABILITY_PATH = Path(
+    os.getenv(
+        "MEETING_AGENT_OBSERVABILITY_PATH",
+        str(MEETING_AGENT_RUNTIME_DIR / "observability.sqlite"),
+    )
+)
 # Detached by default. An HTTP response is launch acceptance, not audit completion.
 PSAA_SYNC_EXECUTION = os.getenv("PSAA_SYNC_EXECUTION", "0").strip().lower() in {
     "1",

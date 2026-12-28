@@ -1,10 +1,10 @@
 .content.workbench-page {
-  max-width: 1480px;
+  max-width: none;
 }
 
 .workbench {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 320px;
+  grid-template-columns: 220px minmax(0, 1.4fr) minmax(280px, 0.9fr);
   gap: 16px;
   align-items: start;
 }
@@ -43,6 +43,42 @@
 .decision-card h3 {
   margin: 0 0 8px;
   font-size: 1rem;
+}
+
+.decision-card.executed {
+  border-color: #b7d7c6;
+  background: var(--accent-soft);
+}
+
+.decision-card.confirmed {
+  border-color: #c9d7ea;
+}
+
+.contradiction-card,
+.decision-card.contradiction {
+  border-color: #e2c98a;
+  background: var(--warn-bg);
+}
+
+.decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.decision-actions button[disabled] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.folded {
+  padding: 16px 18px;
+}
+
+.folded > summary {
+  cursor: pointer;
+  font-weight: 650;
 }
 
 .old-value {

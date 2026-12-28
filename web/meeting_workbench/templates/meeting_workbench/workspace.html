@@ -5,7 +5,14 @@
 {% block content %}
   <link rel="stylesheet" href="{% static 'meeting_workbench/workbench.css' %}">
   <h1 class="page-title">Meeting Agent</h1>
-  <p class="page-lead">Рабочее место руководителя. Страница только читает сохранённые файлы. Google Sheets при открытии не изменяются.</p>
+  <p class="page-lead">Рабочее место руководителя. Открытие страницы не изменяет Google Sheets.</p>
+  <p class="note">{{ auth_notice }}</p>
+
+  {% if messages %}
+    {% for message in messages %}
+      <p class="note">{{ message }}</p>
+    {% endfor %}
+  {% endif %}
 
   {% if not runtime_present %}
     <p class="note">Каталог сохранённых данных Meeting Agent не найден. Совещания не показаны.</p>
@@ -39,25 +46,84 @@
         </div>
 
         <div class="card" style="margin-top:16px">
-          <h2>Предлагаемые изменения</h2>
-          {% for change in selected.changes %}
-            <article class="decision-card">
+          <h2>Предложения</h2>
+          {% for change in selected.proposed_changes %}
+            <article class="decision-card proposed">
               <h3>{{ change.task_id }} · {{ change.field }}</h3>
               <p><span class="old-value">{{ change.current_value }}</span> → <span class="new-value">{{ change.proposed_value }}</span></p>
               <p>Ответственный: {{ change.owner }}{% if change.owner_source %} · {{ change.owner_source }}{% endif %}</p>
-              <p>Подтверждение руководителя: {% if change.requires_manager_confirmation %}требуется{% else %}не указано{% endif %}</p>
+              <p>Говорящий: {{ change.speaker }}. Это не назначение ответственного.</p>
+              <p>Состояние: предложение, требуется подтверждение руководителя.</p>
               <details>
                 <summary>Цитата и таймкод</summary>
                 <p class="quote">[{{ change.timestamp }}] {{ change.speaker }}: {{ change.quote }}</p>
               </details>
+              <form method="post" action="?meeting={{ selected.meeting_id }}" class="decision-actions">
+                {% csrf_token %}
+                <input type="hidden" name="meeting" value="{{ selected.meeting_id }}">
+                <input type="hidden" name="proposal_id" value="{{ change.proposal_id }}">
+                <button type="submit" name="action" value="confirm" disabled>Подтвердить</button>
+                <button type="submit" name="action" value="reject" disabled>Отклонить</button>
+                <button type="submit" name="action" value="execute" disabled>Выполнить</button>
+                <button type="submit" name="action" value="verify" disabled>Проверить результат</button>
+              </form>
             </article>
           {% empty %}
-            <p>Предлагаемых изменений в сохранённом отчёте нет.</p>
+            <p>Открытых предложений нет.</p>
           {% endfor %}
         </div>
 
         <div class="card" style="margin-top:16px">
-          <h2>Обсуждавшиеся поручения без изменений</h2>
+          <h2>Подтверждённые решения</h2>
+          {% for change in selected.confirmed_changes %}
+            <article class="decision-card confirmed">
+              <h3>{{ change.task_id }} · {{ change.field }}</h3>
+              <p><span class="old-value">{{ change.current_value }}</span> → <span class="new-value">{{ change.proposed_value }}</span></p>
+            </article>
+          {% empty %}
+            <p>Подтверждённых решений в сохранённых данных нет.</p>
+          {% endfor %}
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <h2>Исполненные решения</h2>
+          {% for change in selected.executed_changes %}
+            <article class="decision-card executed">
+              <h3>{{ change.task_id }} · {{ change.field }}</h3>
+              <p><span class="old-value">{{ change.current_value }}</span> → <span class="new-value">{{ change.proposed_value }}</span></p>
+              <p>Исполнение видно по журналу записи. Подтверждение из Django не сохранено.</p>
+              <form method="post" action="?meeting={{ selected.meeting_id }}" class="decision-actions">
+                {% csrf_token %}
+                <input type="hidden" name="meeting" value="{{ selected.meeting_id }}">
+                <button type="submit" name="action" value="verify" disabled>Проверить результат</button>
+              </form>
+            </article>
+          {% empty %}
+            <p>Исполненных решений по журналу нет.</p>
+          {% endfor %}
+        </div>
+
+        {% if selected.contradictions %}
+        <div class="card contradiction-card" style="margin-top:16px">
+          <h2>Противоречия</h2>
+          {% for item in selected.contradictions %}
+            <article class="decision-card contradiction">
+              {% if item.confirmed %}
+                <h3>{{ item.task_id }} · {{ item.field_label }}</h3>
+                <p>В тексте остался срок <span class="old-value">{{ item.old_value }}</span>, актуальный срок <span class="new-value">{{ item.new_value }}</span>.</p>
+                <p>{{ item.text }}</p>
+                <p class="quote">Источник: {{ item.source }}</p>
+              {% else %}
+                <p>{{ item.task_id }}: {{ item.source }}</p>
+              {% endif %}
+            </article>
+          {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if selected.unchanged %}
+        <details class="card folded" style="margin-top:16px">
+          <summary>Обсуждавшиеся поручения без изменений</summary>
           {% for item in selected.unchanged %}
             <article class="decision-card">
               <h3>{{ item.task_id }} · {{ item.assignment }}</h3>
@@ -68,11 +134,11 @@
                 <p class="quote">[{{ item.timestamp }}] {{ item.speaker }}: {{ item.quote }}</p>
               </details>
             </article>
-          {% empty %}
-            <p>В отчёте нет поручений, отмеченных как обсуждённые без изменений.</p>
           {% endfor %}
-        </div>
+        </details>
+        {% endif %}
 
+        {% if selected.new_assignments %}
         <div class="card" style="margin-top:16px">
           <h2>Новые поручения</h2>
           {% for item in selected.new_assignments %}
@@ -80,11 +146,11 @@
               <h3>{{ item.assignment|default:"формулировка не сохранена" }}</h3>
               <p>{{ item.owner|default:"ответственный не сохранён" }}</p>
             </article>
-          {% empty %}
-            <p>Новых поручений в сохранённом отчёте нет.</p>
           {% endfor %}
         </div>
+        {% endif %}
 
+        {% if selected.clarifications %}
         <div class="card" style="margin-top:16px">
           <h2>Требуют уточнения</h2>
           {% for item in selected.clarifications %}
@@ -92,28 +158,9 @@
               <p>{{ item.reason|default:"причина не сохранена" }}</p>
               <p class="quote">{{ item.quote }}</p>
             </article>
-          {% empty %}
-            <p>Вопросов, требующих уточнения, в сохранённом отчёте нет.</p>
           {% endfor %}
         </div>
-
-        <div class="card" style="margin-top:16px">
-          <h2>Противоречия</h2>
-          {% for item in selected.contradictions %}
-            <article class="decision-card">
-              {% if item.confirmed %}
-                <h3>{{ item.task_id }} · {{ item.field_label }}</h3>
-                <p>В тексте остался срок <span class="old-value">{{ item.old_value }}</span>, актуальный срок <span class="new-value">{{ item.new_value }}</span>.</p>
-                <p>{{ item.text }}</p>
-                <p class="quote">Источник: {{ item.source }}</p>
-              {% else %}
-                <p>{{ item.task_id }}: {{ item.source }}</p>
-              {% endif %}
-            </article>
-          {% empty %}
-            <p>По сохранённым данным противоречий не найдено.</p>
-          {% endfor %}
-        </div>
+        {% endif %}
       {% else %}
         <div class="card"><p>Выберите совещание. Сохранённых отчётов нет.</p></div>
       {% endif %}
@@ -122,29 +169,54 @@
     <section class="card">
       <h2>История работы агента</h2>
       {% if selected %}
+        <h3>События наблюдаемости</h3>
+        {% if selected.observability_events %}
+          <ol class="timeline">
+            {% for event in selected.observability_events %}
+              <li>
+                <span class="dot"></span>
+                <strong>{{ event.title }}</strong>
+                <div>Время: {{ event.recorded_at }}</div>
+                <div>Операция: {{ event.operation }} · {{ event.status }}</div>
+                {% if event.task_id %}<div>Поручение: {{ event.task_id }}</div>{% endif %}
+                {% if event.reason %}<div>Основание: {{ event.reason }}</div>{% endif %}
+                <details>
+                  <summary>Технические подробности</summary>
+                  <div>event_id: {{ event.event_id }}</div>
+                  <div>run_id: {{ event.run_id }}</div>
+                  <div>trace_id: {{ event.trace_id }}</div>
+                  <div>meeting_id: {{ event.meeting_id }}</div>
+                  <div>actor: {% if event.actor %}{{ event.actor }}{% else %}не сохранён{% endif %}</div>
+                  {% if event.old_value or event.new_value %}<div>{{ event.old_value }} → {{ event.new_value }}</div>{% endif %}
+                  {% if event.verified_value %}<div>проверено: {{ event.verified_value }}</div>{% endif %}
+                </details>
+              </li>
+            {% endfor %}
+          </ol>
+        {% else %}
+          <p>События наблюдаемости для этого совещания ещё не сохранены.</p>
+        {% endif %}
+
+        <h3 style="margin-top:18px">Журнал исполнения</h3>
         {% if selected.missing_trace_fields %}
-          <p class="quote">В событиях журнала не сохранены: {{ selected.missing_trace_fields|join:", " }}.</p>
+          <p class="quote">В прежнем журнале не сохранены: {{ selected.missing_trace_fields|join:", " }}.</p>
         {% endif %}
         <ol class="timeline">
           {% for event in selected.events %}
             <li>
               <span class="dot"></span>
               <strong>{{ event.action }}</strong>
-              <div>Порядок в файле: {{ event.sequence }} · {{ event.source }}</div>
               <div>Время: {{ event.recorded_at }}</div>
               <div>Результат: {{ event.result }}</div>
               {% if event.task_id %}<div>Поручение: {{ event.task_id }}</div>{% endif %}
-              {% if event.cell %}<div>Ячейка: {{ event.cell }}</div>{% endif %}
-              {% if event.spreadsheet_label %}<div>{{ event.spreadsheet_label }}</div>{% endif %}
-              <div>Подтверждение: {{ event.confirmation }}</div>
               {% if event.refusal %}<div>Отказ: {{ event.refusal }}</div>{% endif %}
-              <div>run_id: {{ event.run_id }} · trace_id: {{ event.trace_id }} · event_id: {{ event.event_id }}</div>
-              {% if event.quote %}
-                <details>
-                  <summary>Основание</summary>
-                  <p class="quote">{{ event.quote }}</p>
-                </details>
-              {% endif %}
+              <details>
+                <summary>Технические подробности</summary>
+                <div>Порядок в файле: {{ event.sequence }} · {{ event.source }}</div>
+                {% if event.cell %}<div>Ячейка: {{ event.cell }}</div>{% endif %}
+                <div>run_id: {{ event.run_id }} · trace_id: {{ event.trace_id }} · event_id: {{ event.event_id }}</div>
+                {% if event.quote %}<p class="quote">{{ event.quote }}</p>{% endif %}
+              </details>
             </li>
           {% empty %}
             <li>Для этого совещания сохранённых событий исполнения нет.</li>
@@ -153,12 +225,14 @@
       {% else %}
         <p>История появится после выбора совещания.</p>
       {% endif %}
-      <h3 style="margin-top:18px">Чего не хватает в журнале</h3>
-      <ul class="gap-list">
-        {% for gap in gaps %}
-          <li>{{ gap }}</li>
-        {% endfor %}
-      </ul>
+      <details class="folded" style="margin-top:18px">
+        <summary>Чего не хватает в журнале</summary>
+        <ul class="gap-list">
+          {% for gap in gaps %}
+            <li>{{ gap }}</li>
+          {% endfor %}
+        </ul>
+      </details>
     </section>
   </div>
 {% endblock %}

@@ -14,7 +14,9 @@ from agents.meeting_agent.config import (
     LIVE_CHECK_MEETING_DATE,
     LIVE_CHECK_MEETING_ID,
 )
+from agents.meeting_agent.decision_gate import proposal_id
 from agents.meeting_agent.intelligence import analyze_meeting, compact_registry
+from agents.meeting_agent.observability import record_cli_run
 from agents.meeting_agent.intelligence_yandex import (
     format_yandex_diagnostic,
     format_yandex_unconfigured,
@@ -78,6 +80,20 @@ def main(argv: list[str] | None = None) -> int:
     yandex_used = False
     notes: list[str] = []
     diagnostic_lines: list[str] = []
+    observed: list[dict] = [
+        {
+            "operation": "transcript_received",
+            "title": "Расшифровка получена для сверки",
+            "reason": "transcript_loaded",
+            "detail": {"transcript_name": transcript_path.name, "char_count": len(transcript_text)},
+        },
+        {
+            "operation": "registry_read",
+            "title": "Реестр поручений прочитан",
+            "reason": "registry_loaded",
+            "detail": {"task_count": len(tasks)},
+        },
+    ]
     if not args.no_yandex and yandex_meeting_available():
         started = time.perf_counter()
         try:
@@ -86,13 +102,34 @@ def main(argv: list[str] | None = None) -> int:
                 registry_compact=compact_registry(tasks),
             )
             yandex_used = True
+            observed.append(
+                {
+                    "operation": "llm_analysis",
+                    "title": "Анализ через YandexGPT выполнен",
+                    "reason": "yandex_used",
+                }
+            )
         except Exception as exc:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             diagnostic_lines = format_yandex_diagnostic(exc, elapsed_ms)
             notes.append(f"YandexGPT недоступен: {type(exc).__name__}")
             notes.extend(diagnostic_lines)
+            observed.append(
+                {
+                    "operation": "llm_unavailable",
+                    "title": "Анализ через YandexGPT не выполнен",
+                    "reason": type(exc).__name__,
+                }
+            )
     elif not args.no_yandex:
         diagnostic_lines = format_yandex_unconfigured()
+        observed.append(
+            {
+                "operation": "llm_unavailable",
+                "title": "YandexGPT не настроен",
+                "reason": "yandex_unconfigured",
+            }
+        )
         notes.append(
             "YandexGPT не настроен: нет YANDEX_API_KEY / YANDEX_FOLDER_ID / YANDEX_BASE_URL / YANDEX_MODEL_URI. "
             "Сверка выполнена детерминированно."
@@ -112,6 +149,52 @@ def main(argv: list[str] | None = None) -> int:
     path = Path(args.report_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    observed.append(
+        {
+            "operation": "validation",
+            "title": "Предложения проверены детерминированными правилами",
+            "reason": report.analysis_mode,
+            "detail": {
+                "proposed_change_count": len(report.proposed_changes),
+                "clarification_count": len(report.clarifications),
+            },
+        }
+    )
+    for change in report.proposed_changes:
+        observed.append(
+            {
+                "operation": "proposal_formed",
+                "title": "Сформировано предложение изменения",
+                "task_id": change.task_id,
+                "reason": "requires_manager_confirmation",
+                "detail": {
+                    "field": change.field,
+                    "old_value": change.current_value,
+                    "new_value": change.proposed_value,
+                    "quote": change.quote,
+                    "speaker": change.speaker,
+                },
+            }
+        )
+        observed.append(
+            {
+                "operation": "human_wait",
+                "title": "Ожидается подтверждение руководителя",
+                "task_id": change.task_id,
+                "proposal_id": proposal_id(args.meeting_id, change.task_id, change.field, change.proposed_value),
+                "reason": "manager_confirmation_required",
+            }
+        )
+    try:
+        record_cli_run(
+            meeting_id=args.meeting_id,
+            operation="intelligence",
+            events=observed,
+            failed=bool(args.require_llm and not yandex_used),
+            reason="" if yandex_used or args.no_yandex else "yandex_not_used",
+        )
+    except Exception as exc:
+        print(f"Наблюдаемость не сохранена: {type(exc).__name__}", file=sys.stderr)
     if args.require_llm and not yandex_used:
         for line in diagnostic_lines:
             print(line)

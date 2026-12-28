@@ -21,6 +21,7 @@ from agents.meeting_agent.config import (
 )
 from agents.meeting_agent.contracts import MailboxConfig
 from agents.meeting_agent.ingest import ingest_meeting_transcripts
+from agents.meeting_agent.observability import record_cli_run
 from agents.meeting_agent.mailbox import ReadOnlyImapMailbox
 from agents.meeting_agent.password_input import prompt_console_password, prompt_gui_password
 from agents.meeting_agent.secrets import public_error
@@ -152,10 +153,54 @@ def _run_ingest(args: argparse.Namespace) -> int:
             dry_run=bool(getattr(args, "dry_run", False)),
         )
     except Exception as exc:
+        try:
+            record_cli_run(
+                meeting_id=args.meeting_id or "meeting-unknown",
+                operation="ingest",
+                events=[{"operation": "error", "title": "Получение расшифровки не выполнено", "reason": type(exc).__name__}],
+                failed=True,
+                reason=type(exc).__name__,
+            )
+        except Exception:
+            pass
         print(public_error(exc, password), file=sys.stderr)
         return 1
     finally:
         password = ""
+
+    observed = []
+    for item in report.saved:
+        observed.append(
+            {
+                "operation": "transcript_received",
+                "title": "Расшифровка сохранена",
+                "reason": item.status,
+                "detail": {
+                    "meeting_id": item.meeting_id,
+                    "source_filename": item.source_filename,
+                    "char_count": item.char_count,
+                },
+            }
+        )
+    if report.errors:
+        observed.append(
+            {
+                "operation": "error",
+                "title": "Получение расшифровки завершилось с ошибками",
+                "reason": "ingest_errors",
+                "detail": {"error_count": len(report.errors)},
+            }
+        )
+    try:
+        record_cli_run(
+            meeting_id=args.meeting_id or (report.saved[0].meeting_id if report.saved else "meeting-unknown"),
+            operation="ingest",
+            events=observed,
+            failed=bool(report.errors),
+            reason="ingest_errors" if report.errors else "",
+        )
+    except Exception as exc:
+        print(f"Наблюдаемость не сохранена: {type(exc).__name__}", file=sys.stderr)
 
     print(json.dumps(report.to_public_dict(), ensure_ascii=False, indent=2))
     if report.errors:

@@ -18,6 +18,8 @@ from agents.meeting_agent.sheets_write import (
     normalize_due_date,
     preview_history_note,
 )
+from agents.meeting_agent.observability import record_cli_run
+from agents.meeting_agent.sheets_write import load_meeting_context
 from agents.meeting_agent.sheets_write_auth import SheetsAuthError, authorized_session
 from agents.meeting_agent.sheets_write_config import (
     DEFAULT_JOURNAL_PATH,
@@ -81,23 +83,41 @@ def main(argv: list[str] | None = None) -> int:
                 spreadsheet_id=args.spreadsheet_id,
                 proposal=proposal,
             )
-            print(
-                json.dumps(
+            verify_payload = {
+                "mode": "verify",
+                "task_id": proposal.task_id,
+                "current_value": current,
+                "date_is_calendar": isinstance(target.unformatted_value, (int, float)),
+                "cell": target.range_a1,
+                "note_present": bool(note.strip()),
+                "note": note,
+                "consistency": consistency,
+                "google_sheets_write": False,
+            }
+            try:
+                context = load_meeting_context(proposal_path)
+                observed = [
                     {
-                        "mode": "verify",
+                        "operation": "write_verified",
+                        "title": "Результат записи проверен чтением",
                         "task_id": proposal.task_id,
-                        "current_value": current,
-                        "date_is_calendar": isinstance(target.unformatted_value, (int, float)),
-                        "cell": target.range_a1,
-                        "note_present": bool(note.strip()),
-                        "note": note,
-                        "consistency": consistency,
-                        "google_sheets_write": False,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
+                        "reason": "verify",
+                        "detail": {"verified_value": current, "new_value": proposal.proposed_value},
+                    }
+                ]
+                if consistency.get("text_correction_required"):
+                    observed.append(
+                        {
+                            "operation": "contradiction_found",
+                            "title": "Обнаружено противоречие в тексте поручения",
+                            "task_id": proposal.task_id,
+                            "reason": "related_text_keeps_old_date",
+                        }
+                    )
+                record_cli_run(meeting_id=context["meeting_id"], operation="sheets_verify", events=observed)
+            except Exception as exc:
+                print(f"Наблюдаемость не сохранена: {type(exc).__name__}", file=sys.stderr)
+            print(json.dumps(verify_payload, ensure_ascii=False, indent=2))
             return 0
         if args.confirm_write and args.confirm_note:
             raise SheetsWriteError("confirm_write_and_confirm_note_are_separate")
@@ -148,8 +168,108 @@ def main(argv: list[str] | None = None) -> int:
                 except SheetsWriteError as exc:
                     result["note_preview_error"] = str(exc)
     except (SheetsWriteError, SheetsAuthError) as exc:
+        try:
+            context = load_meeting_context(Path(args.proposal_path))
+            meeting_id = context["meeting_id"]
+        except Exception:
+            meeting_id = "increment03-test"
+        reason = str(exc)
+        operation = "write_uncertain" if "write_verification_failed" in reason else "error"
+        try:
+            record_cli_run(
+                meeting_id=meeting_id,
+                operation="sheets_write",
+                events=[{"operation": operation, "title": "Запись или проверка не выполнены", "reason": reason[:200]}],
+                failed=True,
+                reason=reason[:200],
+            )
+        except Exception:
+            pass
         print(str(exc), file=sys.stderr)
         return 1
+    try:
+        context = load_meeting_context(Path(args.proposal_path))
+        meeting_id = context["meeting_id"]
+    except Exception:
+        meeting_id = "increment03-test"
+    observed = []
+    if args.verify:
+        observed.append(
+            {
+                "operation": "write_verified",
+                "title": "Результат записи проверен чтением",
+                "task_id": proposal.task_id,
+                "reason": "verify",
+                "detail": {"verified_value": result.get("current_value"), "new_value": proposal.proposed_value},
+            }
+        )
+        if (result.get("consistency") or {}).get("text_correction_required"):
+            observed.append(
+                {
+                    "operation": "contradiction_found",
+                    "title": "Обнаружено противоречие в тексте поручения",
+                    "task_id": proposal.task_id,
+                    "reason": "related_text_keeps_old_date",
+                }
+            )
+    elif result.get("mode") == "already-applied":
+        observed.append(
+            {
+                "operation": "replay_blocked",
+                "title": "Повторное исполнение остановлено: изменение уже применено",
+                "task_id": proposal.task_id,
+                "reason": "already_applied",
+                "detail": {"old_value": result.get("old_value"), "new_value": result.get("new_value")},
+            }
+        )
+    elif result.get("written"):
+        observed.extend(
+            [
+                {
+                    "operation": "write_completed",
+                    "title": "Срок записан в тестовую таблицу",
+                    "task_id": proposal.task_id,
+                    "reason": "cli_confirm_write",
+                    "detail": {
+                        "old_value": result.get("old_value"),
+                        "new_value": result.get("new_value"),
+                        "quote": result.get("quote"),
+                        "verified_value": result.get("verified_value"),
+                    },
+                },
+                {
+                    "operation": "write_verified",
+                    "title": "Результат записи проверен повторным чтением",
+                    "task_id": proposal.task_id,
+                    "reason": "read_after_write",
+                    "detail": {"verified_value": result.get("verified_value")},
+                },
+            ]
+        )
+        if (result.get("consistency") or {}).get("text_correction_required"):
+            observed.append(
+                {
+                    "operation": "contradiction_found",
+                    "title": "Обнаружено противоречие в тексте поручения",
+                    "task_id": proposal.task_id,
+                    "reason": "related_text_keeps_old_date",
+                }
+            )
+    else:
+        observed.append(
+            {
+                "operation": "human_wait",
+                "title": "Ожидается подтверждение руководителя",
+                "task_id": proposal.task_id,
+                "proposal_id": f"prop-{meeting_id}-{proposal.task_id}-{proposal.field}-{proposal.proposed_value}",
+                "reason": "dry_run_without_write",
+                "detail": {"old_value": result.get("old_value"), "new_value": result.get("new_value"), "quote": result.get("quote")},
+            }
+        )
+    try:
+        record_cli_run(meeting_id=meeting_id, operation="sheets_write", events=observed)
+    except Exception as exc:
+        print(f"Наблюдаемость не сохранена: {type(exc).__name__}", file=sys.stderr)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if result.get("mode") in {"dry-run", "note-dry-run"}:
         print("Запись не выполнялась. Нужно явное подтверждение руководителя.")

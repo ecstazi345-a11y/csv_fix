@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "dynamis.apps.DynamisConfig",
     "psaa_auditor.apps.PsaaAuditorConfig",
+    "meeting_workbench.apps.MeetingWorkbenchConfig",
 ]
 
 MIDDLEWARE = [
@@ -99,6 +100,9 @@ PSAA_HISTORY_DB_PATH = os.getenv(
 PSAA_OBSERVABILITY_DB_PATH = os.getenv(
     "PSAA_OBSERVABILITY_DB_PATH",
     str(_PSAA_RUNTIME / "managed_observability.sqlite"),
+)
+MEETING_AGENT_RUNTIME_DIR = Path(
+    os.getenv("MEETING_AGENT_RUNTIME_DIR", str(REPO_ROOT / ".runtime" / "meeting_agent"))
 )
 # Detached by default. An HTTP response is launch acceptance, not audit completion.
 PSAA_SYNC_EXECUTION = os.getenv("PSAA_SYNC_EXECUTION", "0").strip().lower() in {

@@ -1,7 +1,7 @@
 """Human decision gate for one Meeting Agent due-date proposal.
 
-Django currently has no authenticated user. Unidentified callers cannot confirm,
-reject, or write. Existing sheets_write remains the only write implementation.
+Callers must pass a reliably identified actor. Existing sheets_write remains
+the only write implementation. The working registry cannot be written.
 """
 
 from __future__ import annotations
@@ -44,14 +44,22 @@ def proposal_id(meeting_id: str, task_id: str, field: str, proposed_value: str) 
 
 
 def django_actor(request: Any) -> str:
-    """Return a reliably identified Django user. Current Human Surface has none."""
+    """Return the authenticated Django username. Empty if the user is not identified."""
     user = getattr(request, "user", None)
     if user is None:
         return ""
     if not getattr(user, "is_authenticated", False):
         return ""
-    username = str(getattr(user, "username", "") or "").strip()
+    getter = getattr(user, "get_username", None)
+    username = str(getter() if callable(getter) else getattr(user, "username", "") or "").strip()
     return username
+
+
+def open_sheets_client() -> Any:
+    from agents.meeting_agent.sheets_write import GoogleSheetsGridClient
+    from agents.meeting_agent.sheets_write_auth import authorized_session
+
+    return GoogleSheetsGridClient(authorized_session())
 
 
 def load_decisions(path: Path | None = None) -> dict[str, Any]:

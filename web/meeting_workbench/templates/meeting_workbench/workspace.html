@@ -7,6 +7,16 @@
   <h1 class="page-title">Meeting Agent</h1>
   <p class="page-lead">Рабочее место руководителя. Открытие страницы не изменяет Google Sheets.</p>
   <p class="note">{{ auth_notice }}</p>
+  <p>
+    {% if actor %}
+      <form method="post" action="{% url 'meeting_logout' %}" style="display:inline">
+        {% csrf_token %}
+        <button type="submit">Выйти</button>
+      </form>
+    {% else %}
+      <a href="{% url 'meeting_login' %}">Войти</a>
+    {% endif %}
+  </p>
 
   {% if messages %}
     {% for message in messages %}
@@ -62,10 +72,10 @@
                 {% csrf_token %}
                 <input type="hidden" name="meeting" value="{{ selected.meeting_id }}">
                 <input type="hidden" name="proposal_id" value="{{ change.proposal_id }}">
-                <button type="submit" name="action" value="confirm" disabled>Подтвердить</button>
-                <button type="submit" name="action" value="reject" disabled>Отклонить</button>
+                <button type="submit" name="action" value="confirm" {% if not can_confirm %}disabled{% endif %}>Подтвердить</button>
+                <button type="submit" name="action" value="reject" {% if not can_confirm %}disabled{% endif %}>Отклонить</button>
                 <button type="submit" name="action" value="execute" disabled>Выполнить</button>
-                <button type="submit" name="action" value="verify" disabled>Проверить результат</button>
+                <button type="submit" name="action" value="verify" {% if not can_execute %}disabled{% endif %}>Проверить результат</button>
               </form>
             </article>
           {% empty %}
@@ -79,6 +89,13 @@
             <article class="decision-card confirmed">
               <h3>{{ change.task_id }} · {{ change.field }}</h3>
               <p><span class="old-value">{{ change.current_value }}</span> → <span class="new-value">{{ change.proposed_value }}</span></p>
+              <form method="post" action="?meeting={{ selected.meeting_id }}" class="decision-actions">
+                {% csrf_token %}
+                <input type="hidden" name="meeting" value="{{ selected.meeting_id }}">
+                <input type="hidden" name="proposal_id" value="{{ change.proposal_id }}">
+                <button type="submit" name="action" value="execute" {% if not can_execute %}disabled{% endif %}>Выполнить</button>
+                <button type="submit" name="action" value="verify" {% if not can_execute %}disabled{% endif %}>Проверить результат</button>
+              </form>
             </article>
           {% empty %}
             <p>Подтверждённых решений в сохранённых данных нет.</p>
@@ -95,7 +112,8 @@
               <form method="post" action="?meeting={{ selected.meeting_id }}" class="decision-actions">
                 {% csrf_token %}
                 <input type="hidden" name="meeting" value="{{ selected.meeting_id }}">
-                <button type="submit" name="action" value="verify" disabled>Проверить результат</button>
+                <input type="hidden" name="proposal_id" value="{{ change.proposal_id }}">
+                <button type="submit" name="action" value="verify" {% if not can_execute %}disabled{% endif %}>Проверить результат</button>
               </form>
             </article>
           {% empty %}
